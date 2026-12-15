@@ -10,6 +10,67 @@
       "read_seconds": 32.9,
       "baud": 460800,
       "esptool_version": "5.2.0"
+    },
+    {
+      "bootloader_entry": "software",
+      "piecewise": {
+        "passes": 1,
+        "pieces": 4,
+        "stalls": [],
+        "flash_md5_verified": true,
+        "planned_from": "full-20260904T213652Z-4194304.bin"
+      },
+      "file": "full-20261215T033100Z-4194304.bin",
+      "sha256": "cce9bc0271cd99536efcaa414717da816ede5744eacbb8226607029847ba03de",
+      "bytes": 4194304,
+      "app_elf_sha256": "dd088b8fad52d1731bdd3f68556895b809d55d16ddd4371116333e5269114469",
+      "created": "2026-12-15T03:32:19.634517+00:00",
+      "chip": "ESP32-S2FNR2 (revision v0.0)",
+      "read_seconds": 64.4,
+      "ladder_seconds": 73.5,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 9.1,
+          "ok": false
+        },
+        {
+          "baud": 460800,
+          "seconds": 64.4,
+          "ok": true,
+          "piecewise": true
+        }
+      ],
+      "baud": 460800,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "bootloader_entry": "software",
+      "piecewise": {
+        "passes": 1,
+        "pieces": 4,
+        "stalls": [],
+        "flash_md5_verified": true,
+        "planned_from": "full-20261215T033100Z-4194304.bin"
+      },
+      "file": "full-20261215T033251Z-4194304.bin",
+      "sha256": "000687f7f9f133b92af07641b83fbd115f010e5e8ba7135fede5c1505088f16f",
+      "bytes": 4194304,
+      "app_elf_sha256": "dd088b8fad52d1731bdd3f68556895b809d55d16ddd4371116333e5269114469",
+      "created": "2026-12-15T03:33:57.971190+00:00",
+      "chip": "ESP32-S2FNR2 (revision v0.0)",
+      "read_seconds": 60.8,
+      "ladder_seconds": 60.8,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 60.8,
+          "ok": true,
+          "piecewise": true
+        }
+      ],
+      "baud": 460800,
+      "esptool_version": "5.2.0"
     }
   ],
   "chip": "ESP32-S2FNR2 (revision v0.0)"

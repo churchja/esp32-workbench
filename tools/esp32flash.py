@@ -98,6 +98,17 @@ def looks_like_baud_failure(output):
 # in 33s on 2026-09-04, and blocks 0x0000-0x8FFF are byte-identical in that
 # image and this one. Whatever changed is outside the flash at that address --
 # host, cable or port, or what is now wired to the board's pins.
+#
+# THE CAUSE, measured later that evening on the second QT Py (d4f98d661364,
+# bare, same result): the stub never delivers a frame whose SLIP-encoded
+# length is N*64+1 bytes -- one whose closing 0xC0 travels alone in a final
+# one-byte USB packet. Block 0x6000 of both boards' bootloader frames to 4161
+# bytes = 65*64+1. Eleven reads were predicted from a reference image before
+# being run (offsets, a shifted start over the same bytes, 2KB and 127-byte
+# reads, N*64 and N*64+63 as controls) and all eleven came out as predicted.
+# The same frames read cleanly in September on macOS 26.6.2; this host is on
+# 27.0.1, with esptool and pyserial unchanged. So it is data-dependent, it is
+# not the cable, and stepping the baud down can never help.
 STUB_STALL_MARKERS = ("packet content transfer stopped",)
 
 # ROM-loader read rate, measured: 4194304 bytes in 1722.3s over USB-OTG.
@@ -108,6 +119,255 @@ ROM_BAUD = 115200   # esptool's own default: no baud-change command is sent
 def looks_like_stub_stall(output):
     low = (output or "").lower()
     return any(m in low for m in STUB_STALL_MARKERS)
+
+
+# --------------------------------------------------------------------------
+# Reading AROUND the frames the stub cannot deliver
+# --------------------------------------------------------------------------
+#
+# esptool asks the stub for flash in FLASH_BLOCK-byte blocks counted from the
+# START of the read; the last block of a read is whatever is left. Each block
+# travels as one SLIP frame: the bytes, one extra byte for every 0xC0 or 0xDB
+# among them, and a 0xC0 at each end. A frame of N*64+1 bytes never arrives
+# (see THE CAUSE above), and nothing else about the block matters.
+#
+# So a read that ENDS inside such a block turns it into a shorter block with a
+# different frame length, and the read that follows starts mid-block and so
+# cuts every later block at a different place. Nothing is skipped and nothing
+# is read twice; only the places where the reads meet are chosen. That costs
+# one extra esptool session per bad block, against 29 minutes for a 4MB read
+# through the ROM loader.
+FLASH_BLOCK = 0x1000     # esptool's FLASH_SECTOR_SIZE, the stub's block size
+USB_PACKET = 64          # full-speed bulk packet: the unit the frame is cut in
+
+# How many stalls one image may cost before the ROM loader is the better bet.
+# Each one throws away the piece being read and, as measured, reboots the
+# board. The two QT Py images have 3 and 4 bad blocks.
+STALL_BUDGET = 16
+
+# A stall is located from esptool's own progress line, and the block it names
+# is checked against the frame rule once its bytes have been read. If the
+# blocks that stalled are NOT N*64+1 frames, this is some other fault and the
+# plan rests on nothing: stop at the second one.
+UNEXPLAINED_LIMIT = 2
+
+# Reads that failed because the board had just left its loader, and were
+# tried again once it was found on its other port, per image.
+REFIND_LIMIT = 2
+
+# Whole-image attempts before giving up on a matching MD5 (see cmd_backup).
+PIECEWISE_PASSES = 3
+
+PROGRESS_RE = re.compile(r"(\d+)/(\d+) bytes")
+
+
+def slip_frame_len(data):
+    """Bytes on the wire for one block of flash, as the stub frames it."""
+    return len(data) + data.count(b"\xc0") + data.count(b"\xdb") + 2
+
+
+def frame_stalls(data):
+    return slip_frame_len(data) % USB_PACKET == 1
+
+
+def received_bytes(output, length):
+    """
+    How many bytes of a `length`-byte read had arrived when esptool gave up.
+
+    esptool 5.x prints "<got>/<length> bytes" after every block it receives
+    (one line each when its output is not a terminal), so the last such line
+    is the start of the block that never came, relative to the read. No line
+    at all means the very first block stalled. Lines for another length are
+    ignored: they belong to some other read, or to a format this does not
+    know, and a wrong position is worse than none -- read_piecewise checks
+    the block this names and stops if it does not fit.
+    """
+    got = 0
+    for m in PROGRESS_RE.finditer(output or ""):
+        if int(m.group(2)) == length:
+            got = int(m.group(1))
+    return got
+
+
+def block_is_bad(start, length, hint, known_bad):
+    """
+    Would the stub stall on the block [start, start+length)?
+
+    `known_bad` is what THIS run measured and always wins. `hint` is an older
+    image of the same flash, used only to predict: where it is stale the read
+    simply stalls, the block is measured, and the plan is redrawn.
+
+    A measurement also settles the two lengths either side of it. One byte
+    more or less changes the frame by 1, or by 2 if that byte is a 0xC0 or
+    0xDB, so next to a frame of N*64+1 there are only N*64-1, N*64, N*64+2
+    and N*64+3: a block that stalled proves the same block one byte shorter
+    or longer will not. Without this a stale hint can veto the one cut that
+    cannot fail, which cost a whole stall budget the first time it was tried.
+    """
+    if (start, length) in known_bad:
+        return True
+    if (start, length + 1) in known_bad or (start, length - 1) in known_bad:
+        return False
+    if hint is not None and start + length <= len(hint):
+        return frame_stalls(hint[start:start + length])
+    return False
+
+
+def next_piece(pos, size, hint=None, known_bad=frozenset()):
+    """
+    The next read to make, as (offset, length), given everything before `pos`
+    is already in hand.
+
+    The piece runs to the end of the flash unless a bad block is in the way,
+    and then it stops ONE BYTE SHORT of that block's end. That cut cannot
+    fail when the block really is bad (see block_is_bad), which no other cut
+    can claim: at the half, 63 escapes in the first half make the half block
+    bad as well. And when the block was only PREDICTED bad, from a stale
+    hint, and the cut is what stalls, that proves the full block was fine
+    all along: the next plan simply makes no cut there.
+
+    None means a block and the same block one byte shorter have BOTH
+    stalled. The frame rule does not allow that, so whatever this is, it is
+    not the stall this is built for.
+    """
+    q = pos
+    while q < size:
+        n = min(FLASH_BLOCK, size - q)
+        if block_is_bad(q, n, hint, known_bad):
+            break
+        q += n
+    else:
+        return pos, size - pos
+    if n < 2 or block_is_bad(q, n - 1, hint, known_bad):
+        return None
+    return pos, q + n - 1 - pos
+
+
+def read_piecewise(read, size, dest, hint=None, after_failure=None,
+                   budget=None, say=None):
+    """
+    Read `size` bytes of flash into `dest` through the stub, in pieces that
+    end inside every block the stub would stall on.
+
+    `read(offset, length, path)` makes one esptool read and returns
+    (rc, output). `after_failure(output)` is called after every read that
+    fails; a true answer means "the board was lost and has been found again",
+    and buys a read that failed WITHOUT stalling one more try. That is for
+    the loader a stalled session leaves behind, which was seen to drop off
+    the bus the moment the next session opened its port. Returns a dict:
+
+        ok       the whole image is in `dest`
+        pieces   reads that succeeded
+        stalls   one {"offset", "length", "frame"} per stall, in order;
+                 "frame" is that block's framed length, filled in once its
+                 bytes have been read -- the rule tested on every backup
+        reason   why it stopped, when not ok
+        output   esptool's output for the read that ended it, when not ok
+
+    On failure `dest` is removed. Nothing here writes to the chip.
+    """
+    budget = STALL_BUDGET if budget is None else budget
+    say = say or info
+    part = dest + ".part"
+    known_bad = set()
+    stalls, pending = [], []
+    refound = 0
+    out = {"ok": False, "pieces": 0, "stalls": stalls, "reason": "",
+           "output": ""}
+
+    def give_up(reason, output=""):
+        for p in (part, dest):
+            if os.path.exists(p):
+                os.remove(p)
+        out.update(reason=reason, output=output)
+        return out
+
+    open(dest, "wb").close()
+    pos = 0
+    while pos < size:
+        plan = next_piece(pos, size, hint, known_bad)
+        if plan is None:
+            return give_up("a block and the same block one byte shorter "
+                           "both stalled, which a frame of N*64+1 bytes "
+                           "cannot explain, so this is not the stall this "
+                           "workaround is for")
+        off, n = plan
+        say(f"  piece {out['pieces'] + 1}: {n} bytes at {off:#x}")
+        rc, blob = read(off, n, part)
+        if rc == 0:
+            got = os.path.getsize(part) if os.path.exists(part) else 0
+            if got != n:
+                return give_up(f"the read at {off:#x} reported success but "
+                               f"left {got} bytes, not {n}", blob)
+            with open(part, "rb") as src, open(dest, "ab") as dst:
+                dst.write(src.read())
+            os.remove(part)
+            out["pieces"] += 1
+            pos += n
+            for s in [s for s in pending if s["offset"] + s["length"] <= pos]:
+                pending.remove(s)
+                with open(dest, "rb") as fh:
+                    fh.seek(s["offset"])
+                    s["frame"] = slip_frame_len(fh.read(s["length"]))
+            odd = [s for s in stalls
+                   if s.get("frame", 1) % USB_PACKET != 1]
+            if len(odd) >= UNEXPLAINED_LIMIT:
+                return give_up(
+                    "the blocks that stalled are not N*64+1 frames ("
+                    + ", ".join(f"{s['frame']} bytes at {s['offset']:#x}"
+                                for s in odd)
+                    + "), so this is not the stall this workaround is for")
+            continue
+        if os.path.exists(part):
+            os.remove(part)
+        found = after_failure(blob) if after_failure else None
+        if not looks_like_stub_stall(blob):
+            if found and refound < REFIND_LIMIT:
+                refound += 1
+                continue
+            return give_up(f"the read of {n} bytes at {off:#x} failed, and "
+                           f"not by stalling", blob)
+        if len(stalls) >= budget:
+            return give_up(f"the stub stalled {len(stalls) + 1} times, more "
+                           f"than the {budget} this is allowed to cost", blob)
+        r = received_bytes(blob, n)
+        bad = (off + r, min(FLASH_BLOCK, n - r))
+        if r >= n or r % FLASH_BLOCK:
+            return give_up(f"the stub stalled in the read at {off:#x} and "
+                           f"esptool's output does not say on which block",
+                           blob)
+        known_bad.add(bad)
+        s = {"offset": bad[0], "length": bad[1]}
+        stalls.append(s)
+        pending.append(s)
+        say(f"  the stub stalled on the {bad[1]}-byte block at {bad[0]:#x}; "
+            f"cutting the read inside it")
+    out["ok"] = True
+    return out
+
+
+def planning_hint(mac, size):
+    """
+    (image bytes, file name) of this board's newest verified backup of `size`
+    bytes, or (None, None). Used ONLY to predict which blocks would stall.
+    """
+    good = [e for e in verified_backups(mac) if e.get("bytes") == size]
+    if not good:
+        return None, None
+    newest = sorted(good, key=lambda e: e["created"])[-1]
+    with open(os.path.join(board_dir(mac), newest["file"]), "rb") as fh:
+        return fh.read(), newest["file"]
+
+
+def stalled_before(mac):
+    """Has a backup of this board already met the stub stall, per its manifest?"""
+    for e in load_manifest(mac).get("backups", []):
+        tries = e.get("attempts") or []
+        if e.get("piecewise") or (
+                any(not a["ok"] and not a.get("no_stub") for a in tries)
+                and any(a["ok"] and a.get("no_stub") for a in tries)):
+            return True
+    return False
 
 
 ERROR_LINE_RE = re.compile(
@@ -743,7 +1003,146 @@ def cmd_backup(esp, args, clock=time.monotonic):
     seen = usb_devices()
     attempts = []
     raced = False
+
+    def follow(blob):
+        """After a failed session: has the board gone back to its firmware?"""
+        nonlocal esp, soft
+        if soft or not (looks_like_stub_stall(blob)
+                        or Esptool._port_not_ready(blob)):
+            return None
+        # The mirror image of open_for_read: the command was STARTED on a
+        # software-entered loader, so nothing has yet shown where the
+        # firmware lives. The failed session closing sent the board back
+        # there; the port it reappears on is its run port.
+        moved = moved_port(port, seen, wait=6.0)
+        if moved:
+            # However it was entered: a loader reached with BOOT+RESET
+            # did exactly this too, three times, on 2026-12-15.
+            info(f"{port} vanished and {moved} appeared: the board has "
+                 f"left its ROM loader and is running its firmware. "
+                 f"Re-entering it through {moved}.")
+            soft = esp = SoftEntryEsp(esp, moved, port, fresh=False)
+        return moved
+
+    def read_in_pieces(baud, hint, hint_name):
+        """
+        The stub read, cut so that no block frames to N*64+1 bytes, then the
+        whole image checked against the chip. Returns (record, output):
+        record is what goes in the manifest, or None if it did not work.
+
+        Why the check, when esptool already verifies each read against the
+        stub's MD5: the pieces come from separate sessions, and a stall in
+        between reboots the board into its firmware, which rewrites nvs on
+        every boot (measured). An image whose pieces straddle a boot can be
+        one that never existed on the chip. So the chip is asked for the MD5
+        of the whole flash in one go, and only a match is kept. On a
+        mismatch the image just read becomes the plan for the next pass,
+        which then meets no stall, so no boot, so it matches.
+        """
+        t0 = clock()
+        record = {"passes": 0, "pieces": 0, "stalls": [],
+                  "flash_md5_verified": False}
+        if hint_name:
+            record["planned_from"] = hint_name
+        reason, output = "", ""
+
+        def read_piece(off, n, path):
+            rc, so, se = esp.run(port, "read-flash", str(off), str(n), path,
+                                 timeout=timeout_for(baud), baud=baud,
+                                 after="no-reset")
+            return rc, so + se
+
+        for n_pass in range(1, PIECEWISE_PASSES + 1):
+            record["passes"] = n_pass
+            got = read_piecewise(read_piece, size, dest, hint=hint,
+                                 after_failure=follow,
+                                 budget=STALL_BUDGET - len(record["stalls"]))
+            record["pieces"] = got["pieces"]
+            record["stalls"] += got["stalls"]
+            if not got["ok"]:
+                reason, output = got["reason"], got["output"]
+                break
+            matches = None
+            for _ in range(2):          # a session can fail without an answer
+                rc, so, se = esp.run(port, "verify-flash", "0", dest,
+                                     timeout=timeout_for(baud), baud=baud,
+                                     after="no-reset")
+                output = so + se
+                if rc == 0:
+                    matches = True
+                elif "digest mismatch" in output.lower():
+                    matches = False
+                if matches is not None:
+                    break
+            if matches:
+                record["flash_md5_verified"] = True
+                break
+            reason = ("the chip's MD5 of the whole flash did not match the "
+                      "image read in pieces" if matches is False else
+                      "the chip could not be asked for the MD5 of its flash")
+            if n_pass < PIECEWISE_PASSES:
+                why = ("The chip's MD5 of the whole flash does not match the "
+                       "image read in pieces: the board ran its firmware "
+                       "between pieces, and each boot rewrites nvs."
+                       if matches is False else
+                       "The chip could not be asked for the MD5 of its "
+                       "flash, so the image read in pieces is unconfirmed.")
+                info(f"  {why} Reading again, planned from the image just "
+                     f"read, so that nothing stalls and nothing boots in "
+                     f"between.")
+                with open(dest, "rb") as fh:
+                    hint = fh.read()
+        ok = record["flash_md5_verified"]
+        if not ok and os.path.exists(dest):
+            os.remove(dest)
+        attempts.append({"baud": baud, "seconds": round(clock() - t0, 1),
+                         "ok": ok, "piecewise": True})
+        if not ok:
+            return None, f"Reading around the stalls failed: {reason}.\n" \
+                + output
+        if args.after != "no-reset":
+            # Every session above had to leave the loader up. The reset the
+            # operator asked for is its own, last session.
+            rc, so, se = esp.run(port, "flash-id", timeout=120,
+                                 after=args.after)
+            if rc != 0:
+                warn(f"The backup is complete and verified, but the closing "
+                     f"--after {args.after} did not go through "
+                     f"({Esptool._first_error(so + se)}). Tap RESET to run "
+                     f"the firmware.")
+        return record, ""
+
+    # Reading around the stall is tried once per run, and never when the
+    # operator asked for the ROM loader. A board whose manifest shows it has
+    # stalled before, and whose last image says it would again, skips the
+    # whole-image attempt: that attempt is known to fail and reboots the board.
+    piecewise = None
+    may_cut = not no_stub and STALL_BUDGET > 0
+    cut_now = False
+    hint = hint_name = None
+    baud_used = args.baud or BAUD_LADDER[0]
+    if may_cut and stalled_before(mac):
+        hint, hint_name = planning_hint(mac, size)
+        if hint and next_piece(0, size, hint) not in (None, (0, size)):
+            info(f"This board's stub has stalled on a backup before, and "
+                 f"{hint_name} says it would again (a block framing to "
+                 f"N*64+1 bytes). Reading in pieces cut inside those blocks.")
+            cut_now = True
     while True:
+        if cut_now:
+            cut_now = may_cut = False
+            if hint is None:
+                hint, hint_name = planning_hint(mac, size)
+            piecewise, blob = read_in_pieces(baud_used, hint, hint_name)
+            if piecewise:
+                rc = 0
+                break
+            rc = 1
+            warn(f"{blob.splitlines()[0]} Falling back to the ROM loader "
+                 f"without the stub: about {rom_minutes:.0f} min for this "
+                 f"flash.")
+            no_stub = True
+            continue
         rc, blob, baud_used, more = read_with_fallback(
             esp, port, 0, size, dest,
             rom_timeout_for if no_stub else timeout_for,
@@ -756,20 +1155,17 @@ def cmd_backup(esp, args, clock=time.monotonic):
             os.remove(dest)
         stalled = looks_like_stub_stall(blob)
         gone = Esptool._port_not_ready(blob)
-        moved = None
-        if not soft and (stalled or gone):
-            # The mirror image of open_for_read: the command was STARTED on a
-            # software-entered loader, so nothing has yet shown where the
-            # firmware lives. The failed session closing sent the board back
-            # there; the port it reappears on is its run port.
-            moved = moved_port(port, seen, wait=6.0)
-            if moved:
-                # However it was entered: a loader reached with BOOT+RESET
-                # did exactly this too, three times, on 2026-12-15.
-                info(f"{port} vanished and {moved} appeared: the board has "
-                     f"left its ROM loader and is running its firmware. "
-                     f"Re-entering it through {moved}.")
-                soft = esp = SoftEntryEsp(esp, moved, port, fresh=False)
+        moved = follow(blob)
+        if stalled and not no_stub and may_cut:
+            info(f"esptool's flasher stub stalled mid-read (\"Packet content "
+                 f"transfer stopped\"). That is not a speed problem, so it is "
+                 f"not being retried slower. Measured cause on USB-OTG "
+                 f"parts: a block whose framed length is N*64+1 bytes never "
+                 f"arrives from the stub. Reading the flash in pieces cut "
+                 f"inside each such block instead, then checking the whole "
+                 f"image against the chip's own MD5.")
+            cut_now = True
+            continue
         if stalled and not no_stub:
             # Not a rung of the baud ladder: the stall is at the same block
             # at every rate. The ROM loader is the path measured to work.
@@ -777,10 +1173,10 @@ def cmd_backup(esp, args, clock=time.monotonic):
                  f"transfer stopped\"). That is not a speed problem, so it is "
                  f"not being retried slower. Falling back to the ROM loader "
                  f"without the stub: about {rom_minutes:.0f} min for this "
-                 f"flash. Entering the loader by hand (hold BOOT, tap RESET) "
-                 f"did NOT avoid this stall on the board where it was first "
-                 f"seen, so there is no quicker route to offer; a different "
-                 f"cable or USB port is the untried variable.")
+                 f"flash. Measured cause on USB-OTG parts: a block whose "
+                 f"framed length is N*64+1 bytes never arrives from the "
+                 f"stub. It depends on the data, so entering the loader by "
+                 f"hand does NOT avoid it and another cable will not either.")
             no_stub = True
             continue
         if moved and gone and not raced:
@@ -804,10 +1200,16 @@ def cmd_backup(esp, args, clock=time.monotonic):
             hint = ("\n\nThe stub stalled mid-read. Read through the ROM "
                     "loader instead (slow: about 2.4 KB/s):\n"
                     "  python3 tools/esp32flash.py backup --no-stub\n"
-                    "Try a different cable or USB port first; entering the "
-                    "loader by hand has not been seen to help.")
+                    "The stall depends on the data (a frame of N*64+1 bytes), "
+                    "so another cable or entering the loader by hand will "
+                    "not help.")
+        def via(a):
+            if a.get("no_stub"):
+                return "ROM loader (no stub)"
+            return "stub, in pieces" if a.get("piecewise") else "stub"
+
         rungs = "\n\nRead attempts, in order:\n" + "\n".join(
-            f"  {a['baud']} baud, {'ROM loader (no stub)' if a.get('no_stub') else 'stub'}: "
+            f"  {a['baud']} baud, {via(a)}: "
             f"{'ok' if a['ok'] else 'failed'} after {a['seconds']:.0f}s"
             for a in attempts) if len(attempts) > 1 else ""
         trail = ""
@@ -825,10 +1227,9 @@ def cmd_backup(esp, args, clock=time.monotonic):
                          f"esptool. Nothing on the chip was changed. The board "
                          f"is now {now}.\nThis read has completed on some "
                          f"runs and been cut off on others, cause unknown. "
-                         f"Before retrying, change the cable or USB port. "
-                         f"Untried so far: a loader entered by hand (hold "
-                         f"BOOT, tap RESET, release BOOT) read without the "
-                         f"stub:\n"
+                         f"It has run to the end on a loader entered by hand "
+                         f"(hold BOOT, tap RESET, release BOOT), which is the "
+                         f"route to try next:\n"
                          f"  python3 tools/esp32flash.py backup --no-stub "
                          f"--port {soft.rom_port}")
         die("read-flash failed:\n" + esptool_failure(so + se) + hint + rungs
@@ -856,6 +1257,10 @@ def cmd_backup(esp, args, clock=time.monotonic):
         how["no_stub"] = True
     if soft:
         how["bootloader_entry"] = "software"
+    if piecewise:
+        # For such an entry read_seconds is the whole piecewise phase: every
+        # piece, every stall and re-entry, and the MD5 check at the end.
+        how["piecewise"] = piecewise
 
     man = load_manifest(mac)
     man["mac"] = mac
@@ -878,6 +1283,16 @@ def cmd_backup(esp, args, clock=time.monotonic):
 
     info(f"Backup complete: {transfer:.0f}s at {baud_used} baud"
          + (" through the ROM loader (no stub)" if no_stub else ""))
+    if piecewise:
+        seen_stalls = piecewise["stalls"]
+        fit = sum(1 for s in seen_stalls
+                  if s.get("frame", 0) % USB_PACKET == 1)
+        info(f"  read through the stub in {piecewise['pieces']} piece(s), "
+             f"{piecewise['passes']} pass(es); the chip's MD5 of the whole "
+             f"flash matches the image."
+             + (f" {len(seen_stalls)} stall(s) on the way, {fit} of them on "
+                f"a block framing to N*64+1 bytes." if seen_stalls else
+                " Nothing stalled."))
     if discarded:
         info("  ladder: " + ", ".join(
             f"{a['baud']} failed after {a['seconds']:.0f}s" for a in discarded)
@@ -1056,9 +1471,10 @@ def parse_args(argv=None):
                         default=argparse.SUPPRESS,
                         help="backup only: read through the ROM loader "
                              "without esptool's flasher stub. About 2.4 KB/s "
-                             "(29 min for 4MB), so use it when the stub "
-                             "stalls, not by habit. backup falls back to it "
-                             "by itself when it sees that stall.")
+                             "(29 min for 4MB), so not by habit. When the "
+                             "stub stalls, backup reads around the stall by "
+                             "itself and falls back to this only if that "
+                             "does not work.")
 
     ap = argparse.ArgumentParser(
         description=__doc__, parents=[common],

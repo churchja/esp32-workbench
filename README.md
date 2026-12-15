@@ -68,7 +68,7 @@ automatically when you work in this repo.
 | `tools/validate_profiles.py` | Enforces provenance rules; `--todo` lists open research, `--stale` which profiles a re-probe would improve |
 | `tools/doctor.py` | Is it operational *here*? Versions, wiring, writability |
 | `tools/usbwatch.py` | Watches USB devices arrive and leave, and says what each identity *means* |
-| `tools/test_*.py` | 566 assertions across 9 files; no hardware needed |
+| `tools/test_*.py` | 677 assertions across 9 files; no hardware needed |
 | `smoke.sh` | One command: readiness + unit + schema + real ESP-IDF and PlatformIO builds |
 | `boards/` | One profile per physical board, keyed by eFuse MAC. **The asset — commit these** |
 | `templates/idf-base/` | **The default.** ESP-IDF starter that drives no peripheral at all |
@@ -1228,11 +1228,16 @@ it stalled three times out of three (below).
 - Before every session on such a loader it *watches* where the board is (the
   loader must be continuously present for 4s to count as having stayed) and
   re-enters through the firmware port if the board went back.
-- A stub stall falls back to the ROM loader, once, with the time it will take
-  stated up front. `--no-stub` goes there directly.
-- The manifest entry records `"no_stub": true` and
-  `"bootloader_entry": "software"` when they apply, because a ROM read is ~50x
-  slower than a stub read at the same nominal baud.
+- A stub stall is **read around**: the flash comes through the stub in pieces
+  cut inside each block the stub cannot deliver, and the assembled image is
+  checked against the chip's own MD5 of the whole flash (*"So `backup` reads
+  around it"*, below). Only if that fails does it fall back to the ROM loader,
+  once, with the time it will take stated up front. `--no-stub` goes there
+  directly.
+- The manifest entry records `"piecewise": {...}`, `"no_stub": true` and
+  `"bootloader_entry": "software"` when they apply. A ROM read is ~50x slower
+  than a stub read at the same nominal baud, and a piecewise entry's
+  `read_seconds` covers every piece, stall and re-entry plus the MD5 check.
 - At the end it reports where the board actually is, by looking.
 
 **`restore`, `flash` and `erase` do not follow.** They stop with exit code 6 and
@@ -1330,6 +1335,128 @@ it is cheap: read **another USB-OTG board** (`d4f98d661364` or `3030f9837418`)
 on this machine. If it stalls after block `0x6000` too, it is the host and not
 this board. **Not determined.**
 
+**Then it was determined, on the second board.** QT Py **A** (`d4f98d661364`,
+bare, nothing wired to it) was plugged into the same cable and port. Its stub
+read stalled exactly as B's had. So it is not B, and not B's carrier.
+
+A and B share a bootloader — their first `0x9000` bytes are identical — which is
+why both died at the same block. And the number that explains it had already
+been printed in this file and waved away: block `0x6000` frames to **4161**
+bytes. That is not a multiple of 64. It is **65 × 64 + 1**.
+
+**The stub never delivers a frame whose SLIP-encoded length is N×64+1 bytes** —
+one whose closing `0xC0` travels alone in a final one-byte USB packet. Eleven
+reads on board A, each predicted from a reference image *before* it was run:
+
+| read | frame | mod 64 | predicted | got |
+|---|---|---|---|---|
+| `0x0000`+`0x6000`, the six blocks before | — | 2, 2, 14, 55, 31, 40 | ok | ok |
+| `0x6000`+`0x1000`, the block alone | 4161 | **1** | stall | **stall** |
+| `0x7000`+`0x39000`, everything after it | — | never 1 | ok | ok, 228KB in 3s |
+| `0x5F01`+`0x1000`, the same bytes shifted | — | 9 | ok | ok |
+| `0x2B4F4`+`0x1000`, a different window | — | **1** | stall | **stall** |
+| `0x2C4F4`+`0x1000`, its neighbour | — | 34 | ok | ok |
+| `0x1ED8`+`0x1000` | 4160 | 0 | — | ok |
+| `0x1EAB`+`0x1000` | 4159 | 63 | — | ok |
+| `0x26F3`+`0x800`, a 2KB read | 2113 | **1** | stall | **stall** |
+| `0x1000`+`0x7F`, a 127-byte read | 129 | **1** | stall | **stall** |
+| `0x1000`+`0x800`, a 2KB read | 2050 | 2 | ok | ok |
+
+Eleven for eleven. Only the remainder matters: not the address, not the read
+size, not the baud rate. An exact multiple of 64 is fine; one byte over is not.
+
+What this settles:
+
+- **Not the cable or port.** A bad cable does not pick frames by their length
+  modulo 64.
+- **Not the boards.** Two of them, one bare.
+- **Not new data.** A's September image has three such blocks (`0x6000`,
+  `0xB2000`, `0x2E2000`) and they read through the stub in 33s then. B's
+  current image has four.
+- **So the host changed.** esptool 5.2.0 and pyserial 3.5 are the same files as
+  in September; macOS went 26.6.2 → 27.0.1. This last step is by elimination —
+  nobody has put the same board on a 26.x machine tonight — and whether the
+  fault is in macOS's CDC driver or in how the stub ends a transfer is not
+  known. USB-Serial/JTAG parts are unaffected: sixty clean reads since the
+  upgrade.
+
+It is rare enough to work around: 4 blocks in 1024.
+
+**So `backup` reads around it.** Three parts, each there because of something
+measured:
+
+- **The cut.** esptool counts its 4KB blocks from the start of each read, so a
+  read that *ends* one byte short of a bad block's end turns it into a
+  4095-byte block, and the read after it starts on that last byte and so cuts
+  every later block somewhere else. Dropping one byte takes 1 off the frame,
+  or 2 if the byte was a `0xC0`/`0xDB`: N×64+1 becomes N×64 or N×64−1 and
+  cannot be N×64+1 again. No other cut has that guarantee — at the half, 63
+  escapes in the first half make the half block bad too. Nothing is skipped
+  and nothing is read twice; a bad block costs one extra esptool session.
+- **The plan.** The board's newest verified backup predicts which blocks will
+  stall, so a repeat backup never stalls at all. It only predicts. Where it is
+  wrong, or there is no earlier image, the read stalls, esptool's last
+  progress line says on which block, and the plan is redrawn around what was
+  *measured*. Once the stalled block's bytes are in hand its frame length is
+  computed and recorded, so every backup re-tests the rule.
+- **The check.** Each piece is verified by esptool against the stub's MD5, but
+  the pieces come from separate sessions, a stall in between reboots the board,
+  and every boot rewrites `nvs`. An image whose pieces straddle a boot can be
+  one that never existed on the chip. So `verify-flash` asks the chip for the
+  MD5 of the whole flash in one go and only a match is kept; on a mismatch the
+  flash is read again, planned from the image just read, which then meets no
+  stall and so no boot.
+
+It gives up, and falls back to the ROM loader, after 16 stalls; when two
+stalled blocks turn out not to be N×64+1 frames; when a block and the same
+block one byte shorter both stall, which the rule does not allow; or after
+three passes without a matching MD5. None of those has happened on hardware.
+
+Measured on board A (`d4f98d661364`) on 2026-12-15, each time with nothing
+pressed on the board, 4MB:
+
+| Start | Planned from | Stalls | Passes | Read | Wall clock |
+|---|---|---|---|---|---|
+| firmware port | September image; whole-image read tried first and stalled (9s) | 0 | 1 | 64s | 90s |
+| firmware port | the image above; board now known to stall, whole-image read skipped | 0 | 1 | 61s | 77s |
+| firmware port | nothing (empty backup folder) | 3 | 2 | 194s | 219s |
+| loader port, loader entered by the firmware | nothing (empty backup folder) | 3 | 2 | 207s | 227s |
+
+Against 1722s and 1748s through the ROM loader. Every run cut at the same
+three places, `0x6FFF`, `0xB2FFE` and `0x2E2FFD` — the three blocks the
+September image predicted — and all six stalls of the two unplanned runs were
+on blocks that framed to N×64+1 bytes once read (4161 each, in the run whose
+lengths were printed). Both unplanned runs failed their first MD5 check and
+passed their second, as the `nvs` reasoning says they must. The first image
+kept differs from September's in 680 bytes, all between `0xA036` and
+`0xAF38`: inside `nvs`.
+
+Two things went wrong on the way, both worth more than the runs that worked:
+
+- The first unit-test trace of a *stale* plan burned its whole stall budget.
+  A clean 4KB block one byte short frames to 4097 = 64×64+1, so the stale
+  image "predicted" that the one safe cut was the bad one, and the planner
+  believed the prediction over the stall it had just measured. A measurement
+  now settles the block and both its one-byte neighbours, whatever any image
+  says.
+- The first hardware run fell back to the ROM loader anyway. After the
+  whole-image stall the loader stayed on the bus for the six seconds it was
+  watched, then left the moment the first piece opened its port. That was
+  already on record for this board; the new reader treated a lost port as
+  final. A piece that loses its port is now read again once the board has
+  been found on its other port — the fourth row of the table is that exact
+  sequence, repeated on purpose.
+
+Not validated: board B (four bad blocks, on its carrier PCB) has not been read
+this way; nor has a loader entered with BOOT+RESET, a flash larger than 4MB,
+or any other USB-OTG board. The fallbacks to the ROM loader are covered by
+unit tests only.
+
+The lesson is the one this file keeps relearning. The paragraph above computed
+4161, saw that it was not a multiple of 64, and concluded the packet length was
+irrelevant. Ruling out the hypothesis that was thought of is not the same as
+ruling out the variable.
+
 **A fourth by-hand run completed.** BOOT+RESET, `backup --port` on the loader
 port: the stub stalled after 6s as before, the loader stayed on its port this
 time, and the ROM-loader read that followed ran to the end — 4MB in 1748s,
@@ -1338,7 +1465,8 @@ first image byte for byte outside `nvs`. So the slow read can finish on a
 hand-entered loader, and the stub stall is now five for five that day.
 
 Still untried: any read at all on a different cable and port, and `--no-stub`
-from the start on a hand-entered loader.
+from the start on a hand-entered loader. Neither matters as much as it did:
+the stall no longer leads to the ROM loader.
 
 The refusal of the write commands is covered by unit tests only.
 

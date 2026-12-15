@@ -29,19 +29,31 @@ moves ports, and its stub read stalls however it is entered"*.
 - **Entering the loader by hand does not fix the stall.** Hold BOOT, tap RESET,
   `backup --port <loader port>` read 4MB in 33s in September and stalled three
   times out of three in December, on the same flash contents. Do not tell the
-  user it is the quick route. What changed is unknown and outside the flash:
-  **vary the cable and the USB port first**, and say which were used.
+  user it is the quick route, and do not send them for another cable.
+- **The cause is known.** On a USB-OTG part under macOS 27 the stub never
+  delivers a frame whose SLIP-encoded length is N×64+1 bytes. It depends only
+  on the data in each 4KB block (block `0x6000` of the stock QT Py bootloader
+  is one), so it stalls at the same place on every board carrying those bytes,
+  at every baud rate. Proven with eleven predicted reads; see the README.
+  USB-Serial/JTAG parts (S3, C6, P4) are not affected.
 - Untried: a hand-entered loader read with `backup --no-stub --port <loader
   port>`. Offer it as an experiment, not as a fix.
 - `esp32flash.py backup` on the firmware port follows the board by itself and
-  prints that it did. Expect *"esptool's flasher stub stalled mid-read"*
-  followed by a slow ROM-loader read: about 2.4 KB/s, so **29 minutes for
-  4MB**. That is the measured rate, not a hang. It is **best effort**: of the
-  reads measured, three completed and at least two were cut off when the board
-  left its loader (*"Device not configured"*). Cause unknown. If it fails, do not
-  loop on it; read the trail it prints and change something physical.
-- `backup --no-stub` skips the stub attempt. Use it when the stall is already
-  known; never as a default.
+  prints that it did, and **reads around the stall by itself**: expect
+  *"esptool's flasher stub stalled mid-read"*, then `piece 1 … piece N`, then
+  *"the chip's MD5 of the whole flash matches the image"*. Measured on a QT Py
+  S2, 4MB, nothing pressed: about **80 seconds** once the board has one
+  verified backup to plan from, about **4 minutes** for its first (it finds
+  each bad block by stalling on it, then reads the flash a second time so the
+  MD5 can match). A stall line or an MD5 mismatch in that output is the
+  procedure working, not a fault. Do not interrupt it and do not swap cables.
+- Only if reading around fails does it fall back to the ROM loader, and says
+  so: about 2.4 KB/s, **29 minutes for 4MB**. That read is **best effort**: of
+  those measured, five completed and at least four were cut off when the board
+  left its loader (*"Device not configured"*), cause unknown. If it fails, do
+  not loop on it; read the trail it prints and change something physical.
+- `backup --no-stub` goes straight to the ROM loader. There is no longer a
+  routine reason to use it.
 - `restore`, `flash` and `erase` **refuse** such a board with exit code 6.
   That is deliberate. Enter the loader by hand and pass `--port`.
 - A failed run prints what it saw at each step. Read that list before

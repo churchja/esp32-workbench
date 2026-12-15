@@ -898,15 +898,26 @@ class StubArgs(Args):
     no_stub = False
 
 
-def backup_with(esp, args=None, moved_to=None, probe=None, ticks=None):
-    """cmd_backup against fakes; returns (manifest entry or None, stderr)."""
-    tmp = tempfile.mkdtemp()
+def backup_with(esp, args=None, moved_to=None, probe=None, ticks=None,
+                stall_budget=None, keep=None):
+    """
+    cmd_backup against fakes; returns (manifest entry or None, stderr).
+
+    stall_budget=0 switches reading-around-the-stall off, which leaves the
+    ROM-loader fallback as it was before that existed. keep=<dir> runs in
+    that directory and leaves it behind, for a second backup of one board.
+    """
+    tmp = keep or tempfile.mkdtemp()
     saved = (esp32flash.BACKUPS, esp32flash.probe_silicon,
              esp32flash.moved_port, esp32flash.enumerate_ports,
-             SoftEntryEsp.SETTLE, SoftEntryEsp.STEADY)
+             SoftEntryEsp.SETTLE, SoftEntryEsp.STEADY,
+             esp32flash.STALL_BUDGET)
     esp32flash.BACKUPS = tmp
+    if stall_budget is not None:
+        esp32flash.STALL_BUDGET = stall_budget
     esp32flash.probe_silicon = probe or (lambda e, p: SILICON)
-    esp32flash.moved_port = lambda *a, **k: moved_to
+    esp32flash.moved_port = (moved_to if callable(moved_to)
+                             else lambda *a, **k: moved_to)
     if hasattr(esp, "ports"):
         esp32flash.enumerate_ports = esp.ports
     SoftEntryEsp.SETTLE = SoftEntryEsp.STEADY = 0   # no real waiting in a unit test
@@ -917,7 +928,7 @@ def backup_with(esp, args=None, moved_to=None, probe=None, ticks=None):
             try:
                 esp32flash.cmd_backup(esp, args or StubArgs(),
                                       clock=FakeClock(ticks or
-                                                      [0.0, 1.0] * 6))
+                                                      [0.0, 1.0] * 12))
             except SystemExit:
                 return None, err.getvalue()
         with open(os.path.join(tmp, "aabbccddeeff", "manifest.json")) as fh:
@@ -925,12 +936,16 @@ def backup_with(esp, args=None, moved_to=None, probe=None, ticks=None):
     finally:
         (esp32flash.BACKUPS, esp32flash.probe_silicon, esp32flash.moved_port,
          esp32flash.enumerate_ports, SoftEntryEsp.SETTLE,
-         SoftEntryEsp.STEADY) = saved
-        shutil.rmtree(tmp, ignore_errors=True)
+         SoftEntryEsp.STEADY, esp32flash.STALL_BUDGET) = saved
+        if not keep:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
+# The ROM-loader fallback is now the SECOND resort, behind reading around the
+# stall (tested further down). stall_budget=0 takes that first resort away, so
+# these still pin down the fallback itself.
 esp = WritingEsp([(1, STALL), (0, "")])
-entry, said = backup_with(esp)
+entry, said = backup_with(esp, stall_budget=0)
 reads = [c for c in esp.calls if c["subcmd"] == "read-flash"]
 check("a stalled stub is followed by exactly one ROM-loader read",
       [bool(c.get("no_stub")) for c in reads], [False, True])
@@ -942,16 +957,19 @@ check("both attempts are on record, and only the second is marked",
 check("the operator is told it is not a speed problem",
       "not a speed problem" in said, True)
 check("and is NOT promised that entering by hand is quicker",
-      "did NOT avoid this stall" in said and "has worked" not in said, True)
-check("but is pointed at the variable nobody has changed yet",
-      "different cable or USB port" in said, True)
+      "does NOT avoid it" in said and "has worked" not in said, True)
+check("and is told the measured cause, so no cable gets swapped for nothing",
+      "N*64+1" in said and "another cable will not either" in said, True)
 check("a board that did not move is not marked as software-entered",
       "bootloader_entry" in entry, False)
 
 esp = WritingEsp([(0, "")])
 entry, said = backup_with(esp)
 check("an ordinary backup entry keeps its old shape",
-      "no_stub" in entry or "bootloader_entry" in entry, False)
+      "no_stub" in entry or "bootloader_entry" in entry
+      or "piecewise" in entry, False)
+check("and an ordinary backup makes one esptool call, the read",
+      [c["subcmd"] for c in esp.calls], ["read-flash"])
 
 args = StubArgs()
 args.no_stub = True
@@ -963,7 +981,7 @@ check("--no-stub goes straight to the ROM loader, once",
 check("and is recorded", entry.get("no_stub"), True)
 
 esp = WritingEsp([(1, STALL), (1, STALL)])
-entry, said = backup_with(esp)
+entry, said = backup_with(esp, stall_budget=0)
 check("a ROM read that fails too ends the run, with nothing recorded",
       entry, None)
 check("and names the cause", "Packet content transfer stopped" in said, True)
@@ -1004,7 +1022,7 @@ class RunArgs(StubArgs):
 # after a re-entry. This is the sequence measured on the QT Py.
 board = WritingBoard("run", ["stay", "hung", "leave"])
 entry, said = backup_with(board, args=RunArgs(), moved_to=ROM,
-                          probe=probe_through)
+                          probe=probe_through, stall_budget=0)
 check("from run mode: the backup completes with no button pressed",
       entry is not None and entry.get("no_stub"), True)
 check("and records that the loader was entered by software",
@@ -1026,7 +1044,7 @@ class RomArgs(StubArgs):
 # where the firmware lives until the stalled session sends the board back.
 board = WritingBoard("rom", ["stay", "hung", "leave"])
 entry, said = backup_with(board, args=RomArgs(), moved_to=RUN,
-                          probe=probe_through)
+                          probe=probe_through, stall_budget=0)
 check("from a software-entered loader: the backup also completes",
       entry is not None and entry.get("no_stub"), True)
 check("having learned the firmware port from where the board reappeared",
@@ -1200,7 +1218,7 @@ check("a proxy that has done nothing has nothing to say",
 # the ROM read fails as well. Before, the report was one "No such file" line.
 board = WritingBoard("run", ["stay", "hung", "hung"])
 entry, said = backup_with(board, args=RunArgs(), moved_to=ROM,
-                          probe=probe_through)
+                          probe=probe_through, stall_budget=0)
 check("a backup that fails after following the board records nothing",
       entry, None)
 check("and its report shows the proxy's trail",
@@ -1215,13 +1233,13 @@ check("it says the loader did not last, and that nothing was changed",
                "Nothing on the chip was changed"), True)
 check("where the board is now, by looking",
       f"The board is now back in its firmware on {RUN}" in said, True)
-check("the untried combination is offered AS untried, with the port to use",
-      in_order(said, "cause unknown", "change the cable or USB port",
-               "Untried so far", "hold BOOT, tap RESET",
+check("the route that has completed is offered, with the port to use",
+      in_order(said, "cause unknown", "has run to the end",
+               "hold BOOT, tap RESET",
                f"backup --no-stub --port {ROM}"), True)
 
 esp = WritingEsp([(1, STALL), (1, STALL)])
-entry, said = backup_with(esp)
+entry, said = backup_with(esp, stall_budget=0)
 check("a board that never moved gets no trail",
       "What this tool saw and did" in said, False)
 
@@ -1234,6 +1252,602 @@ except SystemExit:
 check("a board that disappears is reported with the trail too",
       in_order(err.getvalue(), "Tap RESET", "What this tool saw and did",
                "on neither port"), True)
+
+
+print("\nthe stub's bad frames are predicted from the bytes alone")
+
+from esp32flash import (slip_frame_len, frame_stalls, received_bytes,  # noqa: E402
+                        next_piece, read_piecewise, stalled_before,
+                        FLASH_BLOCK)
+
+
+def block(escapes, at=0, size=FLASH_BLOCK, esc=0xC0, fill=0x11):
+    """One block of flash with `escapes` SLIP-escaped bytes starting at `at`."""
+    b = bytearray([fill]) * size
+    b[at:at + escapes] = bytes([esc]) * escapes
+    return bytes(b)
+
+
+check("an empty frame is its two end markers", slip_frame_len(b""), 2)
+check("plain bytes cost one each", slip_frame_len(b"\x11" * 100), 102)
+check("0xC0 and 0xDB cost two each",
+      slip_frame_len(b"\xc0\xdb\x11"), 3 + 2 + 2)
+# The QT Py's block 0x6000: 4096 bytes, 63 of them escaped, 4161 on the wire.
+check("the measured bad block frames to 65*64+1",
+      slip_frame_len(block(63)), 4161)
+check("and is predicted to stall", frame_stalls(block(63)), True)
+check("one escape fewer is N*64, the control that read cleanly",
+      frame_stalls(block(62)), False)
+check("one more is N*64+2, also clean", frame_stalls(block(64)), False)
+check("127 escapes is the next bad count", frame_stalls(block(127)), True)
+check("0xDB counts exactly like 0xC0", frame_stalls(block(63, esc=0xDB)), True)
+check("the 127-byte read that stalled on the bench (129 on the wire)",
+      frame_stalls(b"\x11" * 127), True)
+check("and the 2KB one beside it that did not",
+      frame_stalls(b"\x11" * 0x800), False)
+
+check("the stalled block is located from esptool's last progress line",
+      received_bytes(STALL, 4194304), 24576)
+check("no progress line at all means the first block stalled",
+      received_bytes("FatalError: Packet content transfer stopped", 4096), 0)
+check("a line about a read of another length is not believed",
+      received_bytes(STALL, 1024), 0)
+check("the LAST line wins",
+      received_bytes("x 4096/8192 bytes...\ny 8192/8192 bytes...\n", 8192),
+      8192)
+
+
+print("\nthe next read is cut inside the block that would stall")
+
+K = FLASH_BLOCK
+CLEAN = b"\x11" * K
+img = CLEAN * 6 + block(63) + CLEAN * 9              # bad block at 0x6000
+check("with nothing known, the whole flash is one piece",
+      next_piece(0, len(img)), (0, len(img)))
+check("a predicted bad block ends the piece one byte short of its end",
+      next_piece(0, len(img), img), (0, 0x6FFF))
+check("and the read after it runs on to the end",
+      next_piece(0x6FFF, len(img), img), (0x6FFF, len(img) - 0x6FFF))
+check("a bad block right at the start is cut the same way",
+      next_piece(0x6000, len(img), img), (0x6000, 0xFFF))
+check("a block measured bad counts even though no image predicted it",
+      next_piece(0, len(img), None, {(0x3000, K)}), (0, 0x3FFF))
+# One byte either side of a frame of N*64+1 there is no other N*64+1, so a
+# measured stall settles its neighbours whatever the image predicts.
+check("a cut that stalled proves the full block was fine: no cut there",
+      next_piece(0, len(img), img, {(0x6000, K - 1)}), (0, len(img)))
+wrong_way = CLEAN * 16                    # says one byte short would be bad
+check("premise: a clean block one byte short is itself a bad frame",
+      frame_stalls(CLEAN[:-1]), True)
+check("a block that stalled is cut one byte short even if a stale image "
+      "says that cut is bad",
+      next_piece(0, len(img), wrong_way, {(0x6000, K)}), (0, 0x6FFF))
+check("a short last block is judged at its own length",
+      next_piece(0, 127, b"\x11" * 127), (0, 126))
+check("sizes that are not whole blocks are read to the last byte",
+      next_piece(0, 0x2345, b"\x11" * 0x2345), (0, 0x2345))
+# Dropping the last byte takes 1 or 2 off the frame, so N*64+1 can only become
+# N*64 or N*64-1. Checked over every position of the escapes in the block,
+# with the last byte escaped and not.
+check("one byte short of a truly bad block is never bad, wherever its "
+      "escapes are",
+      [at for at in range(0, K - 62) if frame_stalls(block(63, at)[:-1])], [])
+check("which cutting at the half does not guarantee",
+      frame_stalls(block(63, 0)[:K // 2]), True)
+check("a block AND the same block one byte short both stalling is outside "
+      "the rule: it says so instead of looping",
+      next_piece(0, 4 * K, None, {(0, K), (0, K - 1)}), None)
+
+
+class Chip:
+    """
+    A flash with real contents behind a stub that stalls the way the QT Py's
+    does: on any block, counted from the start of the read, that frames to
+    N*64+1 bytes. Each stall reboots the board, and each boot rewrites one
+    byte at `nvs`, as the firmware's nvs writes do.
+    """
+    version = "5.2.0-fake"
+
+    def __init__(self, image, nvs=None, verify="honest"):
+        self.image = bytearray(image)
+        self.nvs = nvs
+        self.verify = verify
+        self.calls = []
+        self.boots = 0
+
+    def boot(self):
+        self.boots += 1
+        if self.nvs is not None:
+            self.image[self.nvs] = 0x20 + self.boots % 64
+
+    def run(self, port, subcmd, *args, **kw):
+        self.calls.append({"port": port, "subcmd": subcmd, "args": args, **kw})
+        if subcmd == "read-flash":
+            off, n, path = int(args[0]), int(args[1]), args[2]
+            data = bytes(self.image[off:off + n])
+            if not kw.get("no_stub"):
+                for k in range(0, n, K):
+                    if frame_stalls(data[k:k + K]):
+                        self.boot()
+                        seen = "".join(f"Reading [=>] {g}/{n} bytes...\n"
+                                       for g in range(K, k + 1, K))
+                        return 2, seen, ("esptool.util.FatalError: Packet "
+                                         "content transfer stopped\n")
+            with open(path, "wb") as fh:
+                fh.write(data)
+            return 0, f"Read {n} bytes", ""
+        if subcmd == "verify-flash":
+            if self.verify == "dead":
+                return 2, "", GONE
+            with open(args[1], "rb") as fh:
+                same = fh.read() == bytes(self.image[int(args[0]):])
+            if same and self.verify == "honest":
+                return 0, "Verification successful (digest matched).", ""
+            return 2, "Verification failed (digest mismatch).\n", \
+                "A fatal error occurred: Verification failed.\n"
+        return 0, "", ""
+
+    def reads(self):
+        return [(int(c["args"][0]), int(c["args"][1])) for c in self.calls
+                if c["subcmd"] == "read-flash"]
+
+
+def piecewise(chip, size=None, **kw):
+    """read_piecewise against a Chip; returns (result, image read or None)."""
+    tmp = tempfile.mkdtemp()
+    dest = os.path.join(tmp, "out.bin")
+
+    def read(off, n, path):
+        rc, so, se = chip.run("/dev/x", "read-flash", str(off), str(n), path)
+        return rc, so + se
+
+    try:
+        res = read_piecewise(read, size or len(chip.image), dest,
+                             say=lambda _m: None, **kw)
+        data = None
+        if os.path.exists(dest):
+            with open(dest, "rb") as fh:
+                data = fh.read()
+        res["leftovers"] = sorted(os.listdir(tmp))
+        return res, data
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+print("\nread_piecewise assembles the whole flash around the bad blocks")
+
+img = CLEAN * 6 + block(63) + CLEAN * 3 + block(63, 40) + CLEAN * 5
+chip = Chip(img)
+res, data = piecewise(chip)
+check("with no image to plan from, it still gets every byte", data, img)
+check("each bad block cost exactly one stall",
+      [(s["offset"], s["length"]) for s in res["stalls"]],
+      [(0x6000, K), (0x9FFF, K)])
+check("and each stalled block is confirmed as an N*64+1 frame afterwards",
+      [s["frame"] for s in res["stalls"]], [4161, 4161])
+check("the reads made, in order: a stall, the cut, a stall, the cut, the rest",
+      chip.reads(),
+      [(0, len(img)), (0, 0x6FFF), (0x6FFF, len(img) - 0x6FFF),
+       (0x6FFF, 0x3FFF), (0xAFFE, len(img) - 0xAFFE)])
+check("three pieces make the image", res["pieces"], 3)
+check("no scratch file is left beside it", res["leftovers"], ["out.bin"])
+
+chip = Chip(img)
+res, data = piecewise(chip, hint=img)
+check("planned from a matching image, nothing stalls at all",
+      (res["ok"], res["stalls"], chip.boots), (True, [], 0))
+check("and the same three pieces are read straight off",
+      chip.reads(),
+      [(0, 0x6FFF), (0x6FFF, 0x3FFF), (0xAFFE, len(img) - 0xAFFE)])
+check("to the same bytes", data, img)
+
+stale = CLEAN * 2 + block(63) + CLEAN * 3 + block(63) + CLEAN * 9
+chip = Chip(img)
+res, data = piecewise(chip, hint=stale)
+check("a stale plan costs stalls, never a wrong byte",
+      (data == img, len(res["stalls"])), (True, 2))
+check("one for the cut the stale image asked for, which was the bad frame "
+      "itself, and one where the chip has a bad block the image lacks",
+      [(s["offset"], s["length"], s["frame"]) for s in res["stalls"]],
+      [(0x2000, K - 1, 4097), (0x9FFF, K, 4161)])
+check("the cut that stalled is dropped, not moved: its block was fine",
+      chip.reads()[:2], [(0, 0x2FFF), (0, 0x6FFF)])
+
+short = img[:0x7345]                      # ends 0x345 into a block
+res, data = piecewise(Chip(short))
+check("a flash that is not a whole number of blocks is read to its last byte",
+      data, short)
+
+tail = CLEAN * 2 + b"\x11" * 127          # the LAST, short block is the bad one
+chip = Chip(tail)
+res, data = piecewise(chip)
+check("a bad short block at the very end is cut too",
+      (data == tail, chip.reads()[1:]), (True, [(0, 0x207E), (0x207E, 1)]))
+
+res, data = piecewise(Chip(img), budget=1)
+check("past its stall budget it stops", res["ok"], False)
+check("says how many stalls that was", "stalled 2 times" in res["reason"], True)
+check("and leaves nothing behind, not even a partial image",
+      (data, res["leftovers"]), (None, []))
+
+
+class Broken(Chip):
+    """Fails every read in some way that is not a stall."""
+    def run(self, port, subcmd, *args, **kw):
+        self.calls.append({"port": port, "subcmd": subcmd, "args": args, **kw})
+        return 2, "", GONE
+
+
+res, data = piecewise(Broken(img))
+check("a read that fails without stalling is not retried in pieces",
+      (res["ok"], len(res["stalls"]), "not by stalling" in res["reason"]),
+      (False, 0, True))
+check("and esptool's own words are handed back for the report",
+      "the port is busy" in res["output"], True)
+
+
+class Flaky(Chip):
+    """Loses its port on the first `n` reads, as a loader about to leave does."""
+    def __init__(self, image, n):
+        super().__init__(image)
+        self.n = n
+
+    def run(self, port, subcmd, *args, **kw):
+        if subcmd == "read-flash" and self.n:
+            self.n -= 1
+            self.calls.append({"port": port, "subcmd": subcmd, "args": args})
+            return 2, "", GONE
+        return super().run(port, subcmd, *args, **kw)
+
+
+asked = []
+res, data = piecewise(Flaky(img, 1), hint=img,
+                      after_failure=lambda blob: asked.append(blob) or True)
+check("a read that lost its port is tried again once the board is found",
+      (res["ok"], data == img, len(asked)), (True, True, 1))
+res, data = piecewise(Flaky(img, 1), hint=img, after_failure=lambda blob: None)
+check("but not when the board was not found: the port is simply gone",
+      (res["ok"], "not by stalling" in res["reason"]), (False, True))
+res, data = piecewise(Flaky(img, 3), hint=img, after_failure=lambda blob: True)
+check("and not for ever", (res["ok"], len(res["stalls"])), (False, 0))
+told = []
+res, data = piecewise(Chip(img), after_failure=lambda blob: told.append(1))
+check("the caller hears of every stall too, to follow a board that moved",
+      (res["ok"], len(told)), (True, 2))
+
+
+class Moody(Chip):
+    """Stalls on any read over 2KB, whatever is in it: some OTHER fault."""
+    def run(self, port, subcmd, *args, **kw):
+        if (subcmd == "read-flash" and int(args[1]) > 0x800
+                and not kw.get("no_stub")):
+            self.calls.append({"port": port, "subcmd": subcmd, "args": args})
+            return 2, "", "FatalError: Packet content transfer stopped"
+        return super().run(port, subcmd, *args, **kw)
+
+
+chip = Moody(CLEAN * 16)
+res, data = piecewise(chip)
+check("a fault that stalls a block at two lengths one byte apart stops it",
+      (res["ok"], "one byte shorter both stalled" in res["reason"]),
+      (False, True))
+check("after two stalls, not sixteen", len(res["stalls"]), 2)
+
+
+class Mute(Chip):
+    """Stalls by the frame rule but prints no progress: the block is mislocated."""
+    def run(self, port, subcmd, *args, **kw):
+        rc, so, se = super().run(port, subcmd, *args, **kw)
+        return rc, ("" if rc else so), se
+
+
+dotted = block(1, 100)                    # K frames to 4099, K-1 to 4098
+chip = Mute(dotted * 6 + block(63, 100) + dotted * 9)
+res, data = piecewise(chip)
+check("stalls pinned on blocks that turn out not to be N*64+1 frames stop "
+      "it too", (res["ok"], "not N*64+1 frames" in res["reason"]),
+      (False, True))
+check("as soon as two such blocks have been read and measured",
+      len(res["stalls"]), 3)
+check("naming the frames it actually found",
+      "4099 bytes at 0x0" in res["reason"], True)
+
+# Every byte, on images where bad blocks are frequent, adjacent and at the
+# ends: with a perfect plan, a plan from a different image, and no plan.
+import random  # noqa: E402
+rng = random.Random(20261215)
+wrong, stalled_with_plan, unplanned = [], 0, 0
+for trial in range(60):
+    blocks = [block(rng.choice((63, 127)), rng.randrange(0, K - 127),
+                    esc=rng.choice((0xC0, 0xDB)))
+              if rng.random() < 0.25 else
+              bytes(rng.randrange(256) for _ in range(K))
+              for _ in range(rng.randrange(1, 12))]
+    image = b"".join(blocks)[:rng.randrange(1, len(blocks) * K + 1)]
+    other = bytes(reversed(image))
+    for plan in (image, other, None):
+        res, data = piecewise(Chip(image), hint=plan, budget=200)
+        if data != image:
+            wrong.append((trial, plan is image, plan is None))
+        if plan is image:
+            stalled_with_plan += len(res["stalls"])
+        if plan is None:
+            unplanned += len(res["stalls"])
+check("180 random images and plans: every one comes back byte for byte",
+      wrong, [])
+check("a perfect plan never stalls once", stalled_with_plan, 0)
+check("premise: without a plan those same images do stall", unplanned > 20,
+      True)
+
+
+print("\ncmd_backup reads around the stall before it resorts to the ROM loader")
+
+BIG = ({"mac": {"value": "aa:bb:cc:dd:ee:ff"},
+        "flash_size": {"value": str(len(img))},
+        "chip": {"value": "ESP32-S2 (fake)"}}, {})
+
+
+def big(_esp, _port):
+    return BIG
+
+
+chip = Chip(img)
+entry, said = backup_with(chip, probe=big)
+check("a stalled stub read ends in a backup, not in the ROM loader",
+      (entry is not None, [c for c in chip.calls if c.get("no_stub")]),
+      (True, []))
+check("the image recorded is the chip's, byte for byte",
+      entry["sha256"], hashlib.sha256(img).hexdigest())
+check("the manifest says how it was read",
+      (entry["piecewise"]["pieces"], entry["piecewise"]["passes"],
+       entry["piecewise"]["flash_md5_verified"]), (3, 1, True))
+check("and which blocks stalled, with the frame length that explains each",
+      [(s["offset"], s["frame"]) for s in entry["piecewise"]["stalls"]],
+      [(0x6000, 4161), (0x9FFF, 4161)])
+check("it is not marked as a ROM-loader read", "no_stub" in entry, False)
+check("both attempts are on record: the stall, then the pieces",
+      [(a["ok"], a.get("piecewise", False)) for a in entry["attempts"]],
+      [(False, False), (True, True)])
+check("read_seconds is the piecewise phase, not the stalled attempt",
+      (entry["read_seconds"], entry["ladder_seconds"]), (1.0, 2.0))
+check("the whole image is checked against the chip's MD5 at the end",
+      [c["subcmd"] for c in chip.calls][-1], "verify-flash")
+check("from offset 0", chip.calls[-1]["args"][0], "0")
+check("every session after the first leaves the loader up",
+      {c.get("after") for c in chip.calls[1:]}, {"no-reset"})
+check("the operator is told why, and what is being done instead",
+      in_order(said, "not a speed problem", "N*64+1", "in pieces",
+               "stalled on the 4096-byte block at 0x6000",
+               "the chip's MD5 of the whole flash matches",
+               "2 stall(s) on the way, 2 of them"), True)
+check("and is not told to expect half an hour", "ROM loader" in said, False)
+
+
+class ResetArgs(StubArgs):
+    after = "hard-reset"
+
+
+chip = Chip(img)
+entry, said = backup_with(chip, args=ResetArgs(), probe=big)
+check("--after hard-reset is applied once, by a last session of its own",
+      [(c["subcmd"], c.get("after")) for c in chip.calls
+       if c.get("after") != "no-reset"],
+      [("read-flash", "hard-reset"), ("flash-id", "hard-reset")])
+check("which comes after the MD5 check, not before it",
+      [c["subcmd"] for c in chip.calls][-2:], ["verify-flash", "flash-id"])
+
+# nvs sits in the FIRST piece here. It is read, then a later stall reboots the
+# board and the boot rewrites it: the pieces no longer describe one moment.
+chip = Chip(img, nvs=0x1000)
+entry, said = backup_with(chip, probe=big)
+check("pieces that straddle a boot are caught by the chip's MD5",
+      "does not match the image read in pieces" in said, True)
+check("and the flash is read again, planned from the image just read",
+      (entry["piecewise"]["passes"], entry["piecewise"]["flash_md5_verified"]),
+      (2, True))
+check("that second pass meets no stall, so no boot",
+      (len(entry["piecewise"]["stalls"]), chip.boots), (2, 3))
+check("what is kept is the flash as it stands at the end",
+      entry["sha256"], hashlib.sha256(bytes(chip.image)).hexdigest())
+check("premise: the boots really did change the flash",
+      bytes(chip.image) != img, True)
+
+chip = Chip(img, verify="lying")
+entry, said = backup_with(chip, probe=big)
+check("an image the chip never confirms is not kept as a piecewise backup",
+      entry is not None and "piecewise" not in entry, True)
+check("it falls back to the ROM loader instead, and says why",
+      in_order(said, "Reading around the stalls failed",
+               "did not match the image read in pieces",
+               "Falling back to the ROM loader"), True)
+check("the ROM read is recorded as what produced the image",
+      (entry.get("no_stub"),
+       [(a["ok"], a.get("piecewise", False), a.get("no_stub", False))
+        for a in entry["attempts"]]),
+      (True, [(False, False, False), (False, True, False),
+              (True, False, True)]))
+check("three passes were tried before giving up",
+      sum(1 for c in chip.calls if c["subcmd"] == "verify-flash"), 3)
+
+chip = Chip(img, verify="dead")
+entry, said = backup_with(chip, probe=big)
+check("a chip that cannot be asked for its MD5 is not taken on trust either",
+      (entry.get("no_stub"), "could not be asked for the MD5" in said),
+      (True, True))
+
+chip = Moody(CLEAN * 16)
+entry, said = backup_with(chip, probe=big)
+check("a stall of some other kind still ends in the ROM loader",
+      (entry.get("no_stub"), "one byte shorter both stalled" in said),
+      (True, True))
+
+entry, said = backup_with(Broken(img), probe=big)
+check("a board that fails without stalling is reported as before",
+      (entry, "read-flash failed" in said, "in pieces" in said),
+      (None, True, False))
+
+args = StubArgs()
+args.no_stub = True
+chip = Chip(img)
+entry, said = backup_with(chip, args=args, probe=big)
+check("--no-stub is still the ROM loader and nothing else",
+      ({bool(c.get("no_stub")) for c in chip.calls}, "piecewise" in entry),
+      ({True}, False))
+
+
+print("\na board known to stall skips the read that is known to fail")
+
+keep = tempfile.mkdtemp()
+try:
+    chip = Chip(img)
+    first, _said = backup_with(chip, probe=big, keep=keep)
+    check("premise: the first backup met the stall", chip.boots, 3)
+    check("its manifest marks the board as one that stalls",
+          esp32flash.stalled_before.__call__ and "piecewise" in first, True)
+    time.sleep(1.1)                 # backups are named to the second
+    chip = Chip(img)
+    second, said = backup_with(chip, probe=big, keep=keep)
+    check("the second backup goes straight to pieces, planned from the first",
+          chip.reads(),
+          [(0, 0x6FFF), (0x6FFF, 0x3FFF), (0xAFFE, len(img) - 0xAFFE)])
+    check("so nothing stalls and the board is never rebooted",
+          (second["piecewise"]["stalls"], chip.boots), ([], 0))
+    check("the manifest names the image the plan came from",
+          second["piecewise"]["planned_from"], first["file"])
+    check("there is one attempt on record, and it worked",
+          [(a["ok"], a.get("piecewise")) for a in second["attempts"]],
+          [(True, True)])
+    check("the operator is told why the plain read was skipped",
+          in_order(said, "has stalled on a backup before", first["file"],
+                   "Nothing stalled."), True)
+    time.sleep(1.1)
+    fresh = Chip(CLEAN * 16)        # reflashed: no bad block any more
+    third, said = backup_with(fresh, probe=big, keep=keep)
+    check("a stale plan is only a plan: the chip's MD5 still decides",
+          (third["sha256"], third["piecewise"]["flash_md5_verified"]),
+          (hashlib.sha256(CLEAN * 16).hexdigest(), True))
+finally:
+    shutil.rmtree(keep, ignore_errors=True)
+
+
+def history(*entries):
+    tmp = tempfile.mkdtemp()
+    real = esp32flash.BACKUPS
+    esp32flash.BACKUPS = tmp
+    try:
+        esp32flash.save_manifest("aa:bb:cc:dd:ee:ff",
+                                 {"mac": "aa:bb:cc:dd:ee:ff",
+                                  "backups": list(entries)})
+        return stalled_before("aa:bb:cc:dd:ee:ff")
+    finally:
+        esp32flash.BACKUPS = real
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+check("a board with no backups has not stalled before", history(), False)
+check("nor has one whose backups were ordinary",
+      history({"attempts": [{"baud": 460800, "ok": True}]}), False)
+check("nor one read through the ROM loader because it was asked for",
+      history({"no_stub": True,
+               "attempts": [{"baud": 115200, "ok": True, "no_stub": True}]}),
+      False)
+check("nor one that merely stepped down the baud ladder",
+      history({"attempts": [{"baud": 460800, "ok": False},
+                            {"baud": 230400, "ok": True}]}), False)
+check("an entry from before 'attempts' existed says nothing either way",
+      history({"file": "full-old.bin"}), False)
+check("a stub attempt that failed before a ROM read succeeded is the stall",
+      history({"no_stub": True,
+               "attempts": [{"baud": 460800, "ok": False},
+                            {"baud": 115200, "ok": True, "no_stub": True}]}),
+      True)
+check("and so is any backup that was read in pieces",
+      history({"piecewise": {"pieces": 3}, "attempts": []}), True)
+
+
+print("\nreading in pieces follows a board that leaves its loader at each stall")
+
+
+class ChipBoard(Board):
+    """
+    Board with real flash contents whose stub stalls by the frame rule, and
+    which is back in its firmware after every stall -- as measured.
+    """
+    def __init__(self, state, image):
+        super().__init__(state, [])
+        self.image = bytes(image)
+
+    def run(self, port, subcmd, *args, **kw):
+        if port == ROM and self.state == "rom" and subcmd == "read-flash":
+            self.calls.append({"port": port, "subcmd": subcmd, **kw})
+            off, n = int(args[0]), int(args[1])
+            data = self.image[off:off + n]
+            if any(frame_stalls(data[k:k + K]) for k in range(0, n, K)):
+                self.state = "run"
+                return 2, "", "FatalError: Packet content transfer stopped"
+            with open(args[2], "wb") as fh:
+                fh.write(data)
+            return 0, "", ""
+        return super().run(port, subcmd, *args, **kw)
+
+
+small = block(63, size=1024)                # SILICON's 1024-byte flash, bad
+board = ChipBoard("run", small)
+entry, said = backup_with(board, args=RunArgs(), moved_to=ROM,
+                          probe=probe_through)
+check("from run mode: the backup completes in pieces, no button pressed",
+      (entry is not None and entry["piecewise"]["pieces"],
+       entry and entry["sha256"]), (2, hashlib.sha256(small).hexdigest()))
+check("the board was put back in its loader after each stall",
+      [c["port"] for c in board.calls].count(RUN), 3)
+check("it is recorded as software entry, not as a ROM-loader read",
+      (entry.get("bootloader_entry"), "no_stub" in entry),
+      ("software", False))
+check("every session on the loader used --before no-reset",
+      all(c.get("before") == "no-reset" for c in board.calls
+          if c["port"] == ROM), True)
+
+class HungChipBoard(ChipBoard):
+    """
+    After a stall the loader is still on the bus, and stays there until its
+    port is next OPENED -- then that session fails and the board is in its
+    firmware. Measured on the QT Py on 2026-12-15, by this code's first run.
+    """
+    hung = False
+
+    def run(self, port, subcmd, *args, **kw):
+        if port == ROM and self.state == "rom" and self.hung:
+            self.hung = False
+            self.state = "run"
+            self.calls.append({"port": port, "subcmd": subcmd, **kw})
+            return 2, "", GONE
+        out = super().run(port, subcmd, *args, **kw)
+        if out[0] == 2 and "transfer stopped" in out[2]:
+            self.state, self.hung = "rom", True
+        return out
+
+
+board = HungChipBoard("rom", small)
+entry, said = backup_with(
+    board, args=RomArgs(), probe=probe_through,
+    moved_to=lambda *a, **k: RUN if board.state == "run" else None)
+check("a loader that leaves only when the next read opens it is followed "
+      "then, and that read made again",
+      (entry is not None and entry["piecewise"]["pieces"],
+       entry and entry["sha256"]), (2, hashlib.sha256(small).hexdigest()))
+check("without a detour through the ROM loader",
+      (entry and "no_stub" in entry, "Falling back" in said), (False, False))
+check("and the move is reported when it is seen",
+      in_order(said, "piece 1", f"{ROM} vanished and {RUN} appeared",
+               "piece 1", "piece 2"), True)
+
+board = ChipBoard("rom", small)
+entry, said = backup_with(board, args=RomArgs(), moved_to=RUN,
+                          probe=probe_through)
+check("from a loader entered by hand: it learns the firmware port from the "
+      "first stall and carries on in pieces",
+      (entry is not None and entry["piecewise"]["pieces"],
+       f"Re-entering it through {RUN}" in said), (2, True))
 
 print()
 if FAIL:
