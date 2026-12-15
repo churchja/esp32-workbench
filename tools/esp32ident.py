@@ -264,8 +264,22 @@ class Esptool:
         return name if self.hyphenated else name.replace("-", "_")
 
     def run(self, port, subcmd, *args, timeout=180, chip="auto", baud=None,
-            after=None):
+            after=None, before=None, no_stub=False, attempts=3):
         """
+        before: esptool defaults to --before default-reset, which toggles
+        DTR/RTS on connect. Pass "no-reset" for a chip that is ALREADY in its
+        ROM loader and must not be disturbed -- see SoftEntryEsp in
+        esp32flash.py for the board that needs it.
+
+        no_stub: talk to the ROM loader directly instead of uploading
+        esptool's flasher stub. Reads drop to ~2.4 KB/s (measured: 4MB in
+        1722s on an ESP32-S2), so this is a fallback, never a default.
+
+        attempts: how many times to try when the port is not ready. Pass 1
+        when that failure is the EXPECTED outcome -- kicking a native-USB
+        board into its ROM loader makes the port vanish under esptool.
+
+
         baud: esptool defaults to 115200 (~11.5 KB/s), which makes a full 8MB
         read take ~12 minutes. Measured on an ESP32-S3 over native USB. Pass a
         higher rate for bulk transfers; --baud is a GLOBAL option and must
@@ -291,6 +305,12 @@ class Esptool:
             argv += ["--baud", str(baud)]
         if after:
             argv += ["--after", str(after)]
+        if before:
+            # Option VALUES follow the same dialect split as subcommands:
+            # 5.x spells it "no-reset", 4.x "no_reset".
+            argv += ["--before", self.cmd(str(before))]
+        if no_stub:
+            argv += ["--no-stub"]
         argv += [self.cmd(subcmd), *[str(a) for a in args]]
         # Sequential esptool invocations contend for the same USB CDC endpoint.
         # macOS does not release the handle instantly, so a stage that starts
@@ -303,7 +323,9 @@ class Esptool:
         # special-casing errno values; a chip that genuinely will not answer
         # fails all attempts and costs a couple of seconds.
         last = (1, "", "")
-        for attempt in range(3):
+        said = []
+        attempts = max(1, int(attempts))
+        for attempt in range(attempts):
             try:
                 pr = subprocess.run(argv, capture_output=True, text=True,
                                     timeout=timeout)
@@ -311,13 +333,44 @@ class Esptool:
                 if pr.returncode == 0 or not self._port_not_ready(out):
                     return pr.returncode, pr.stdout, pr.stderr
                 last = (pr.returncode, pr.stdout, pr.stderr)
+                said.append(self._first_error(out))
             except subprocess.TimeoutExpired:
                 return 124, "", f"timeout after {timeout}s running: {' '.join(argv)}"
             except Exception as e:  # noqa: BLE001
                 return 1, "", f"{type(e).__name__}: {e}"
-            if attempt < 2:
+            if attempt < attempts - 1:
                 time.sleep(1.5 * (attempt + 1))
+        # Every attempt failed the same WAY (port not ready), not necessarily
+        # for the same REASON, and only the last one's output is returned. On
+        # a native-USB board the first attempt is the one that says what
+        # happened -- the port died under it -- and the retries merely report
+        # that it is gone ("No such file or directory"). Returning the last
+        # alone made a failure on the QT Py ESP32-S2 undiagnosable from its
+        # report. The earlier attempts go FIRST so the output reads in order.
+        if len(said) > 1:
+            notes = "".join(
+                f"esptool attempt {i} of {len(said)} (retried): {s}\n"
+                for i, s in enumerate(said[:-1], 1))
+            return last[0], notes + (last[1] or ""), last[2]
         return last
+
+    @staticmethod
+    def _first_error(output):
+        """The line of esptool output that names the failure, with its errno."""
+        lines = [l.strip() for l in (output or "").splitlines() if l.strip()]
+        # Two passes, most specific first. A bare search for "exception" picks
+        # up Python's traceback glue -- "During handling of the above
+        # exception, another exception occurred:" -- which is what the first
+        # real failure report on hardware printed instead of the stub stall.
+        for pattern in (r"FatalError:|SerialException:|fatal error occurred"
+                        r"|exception error occurred", r"errno|error"):
+            for i, line in enumerate(lines):
+                if line.startswith("During handling of"):
+                    continue
+                if re.search(pattern, line, re.I):
+                    nxt = lines[i + 1] if i + 1 < len(lines) else ""
+                    return f"{line} {nxt}" if nxt.startswith("(") else line
+        return lines[-1] if lines else "(no output)"
 
     @staticmethod
     def _port_not_ready(output):

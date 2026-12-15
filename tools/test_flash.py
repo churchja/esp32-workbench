@@ -535,6 +535,701 @@ for raw, want in (("8MB", 8388608), ("4MB", 4194304), ("512KB", 524288),
                   ("1024", 1024), ("nonsense", None), ("", None)):
     check(f"parse_size({raw!r})", parse_size(raw), want)
 
+
+print("\nshared flags work on BOTH sides of the subcommand")
+
+# The --after bug's second life. Every flag below was accepted before the
+# subcommand and then silently replaced by its default, because
+# ap.set_defaults() rewrote .default on action objects that parents=[common]
+# shares with each subparser. `--port P --after no-reset backup` therefore ran
+# on an auto-picked port and ended in a hard reset. Found on 2026-12-15 on a
+# QT Py ESP32-S2 that kept rebooting out of a backup that had asked it not to.
+from esp32flash import parse_args  # noqa: E402
+
+BEFORE = parse_args(["--port", "P", "--after", "no-reset", "--baud", "9600",
+                     "--timeout", "7", "--yes", "--no-stub", "backup"])
+AFTER = parse_args(["backup", "--port", "P", "--after", "no-reset", "--baud",
+                    "9600", "--timeout", "7", "--yes", "--no-stub"])
+for key, want in (("port", "P"), ("after", "no-reset"), ("baud", 9600),
+                  ("timeout", 7), ("yes", True), ("no_stub", True)):
+    check(f"--{key} given BEFORE the subcommand survives it",
+          getattr(BEFORE, key), want)
+    check(f"--{key} given after the subcommand still works",
+          getattr(AFTER, key), want)
+
+bare = parse_args(["backup"])
+check("unspecified flags still get their defaults",
+      (bare.port, bare.after, bare.baud, bare.timeout, bare.yes,
+       bare.no_stub, bare.no_backup_i_accept_the_risk),
+      (None, "hard-reset", None, 1800, False, False, False))
+check("a flag repeated after the subcommand wins",
+      parse_args(["--after", "no-reset", "backup", "--after",
+                  "hard-reset"]).after, "hard-reset")
+check("the safety confirmation is not lost before the subcommand",
+      parse_args(["--yes", "erase"]).yes, True)
+check("nor the gate bypass",
+      parse_args(["--no-backup-i-accept-the-risk", "erase"]
+                 ).no_backup_i_accept_the_risk, True)
+
+
+print("\na failed esptool run reports its CAUSE, not just its last 1500 chars")
+
+from esp32flash import (esptool_failure, looks_like_stub_stall,  # noqa: E402
+                        ROM_BAUD, SoftEntryEsp, moved_port)
+
+# Shaped like the real thing: the cause is printed first, then esptool 5.x's
+# teardown fails as well and buries it under a second, longer traceback.
+STALL = ("Reading from 0x00006000 [    ]   0.6% 24576/4194304 bytes...\n"
+         "Traceback (most recent call last):\n"
+         "esptool.util.FatalError: Packet content transfer stopped\n"
+         "During handling of the above exception, another exception "
+         "occurred:\n"
+         + "  File \"loader.py\", line 495, in command\n    p = self.read()\n"
+         * 40
+         + "StopIteration\n\n"
+         "A fatal error occurred: The chip stopped responding.\n")
+
+check("premise: the old 1500-char tail did NOT contain the cause",
+      "Packet content transfer stopped" in STALL[-1500:], False)
+report = esptool_failure(STALL)
+check("the cause is now in the report",
+      "Packet content transfer stopped" in report, True)
+check("and is named before the teardown's follow-on error",
+      report.index("Packet content transfer stopped")
+      < report.index("The chip stopped responding"), True)
+check("the tail is still shown, for whoever needs it",
+      report.endswith(STALL[-1500:]), True)
+check("output with no recognisable error line falls back to the tail",
+      esptool_failure("x" * 4000), "x" * 1500)
+check("empty output does not raise", esptool_failure(None), "")
+
+
+print("\na stub stall is not a baud failure")
+
+check("the stall is recognised", looks_like_stub_stall(STALL), True)
+check("a corruption failure is not a stall", looks_like_stub_stall(CORRUPT),
+      False)
+check("and the stall is NOT classed as a speed problem",
+      looks_like_baud_failure(STALL), False)
+
+# It stalled at the same block at 115200 and at 460800. Stepping down the
+# ladder would spend three attempts proving what one already showed.
+esp = FakeEsp([(1, STALL), (0, ""), (0, "")])
+rc, blob, baud, attempts = read_with_fallback(esp, "/dev/x", 0, 1024,
+                                              "/tmp/o", tf)
+check("so the ladder stops at the first rung", len(esp.calls), 1)
+check("and hands the failure back", rc, 1)
+
+
+print("\n--no-stub reads once, through the ROM loader")
+
+esp = FakeEsp([(0, "")])
+rc, blob, baud, attempts = read_with_fallback(esp, "/dev/x", 0, 1024,
+                                              "/tmp/o", tf, no_stub=True)
+check("one call, no ladder", len(esp.calls), 1)
+check("it asks esptool for no stub", esp.calls[0].get("no_stub"), True)
+check("at esptool's default baud, so no baud change is sent",
+      esp.calls[0].get("baud"), ROM_BAUD)
+check("the rung is marked in the record",
+      attempts, [{"baud": ROM_BAUD, "seconds": attempts[0]["seconds"],
+                  "ok": True, "no_stub": True}])
+
+esp = FakeEsp([(0, "")])
+read_with_fallback(esp, "/dev/x", 0, 1024, "/tmp/o", tf)
+check("an ordinary read does not mention the stub at all",
+      "no_stub" in esp.calls[0], False)
+
+
+print("\nEsptool.run turns the new arguments into the right command line")
+
+import esp32ident  # noqa: E402
+
+
+def argv_for(hyphenated, outputs=None, **kw):
+    """Run Esptool.run against a fake subprocess; return every argv it issued."""
+    e = esp32ident.Esptool.__new__(esp32ident.Esptool)
+    e.exe, e.version, e.hyphenated = "esptool", "5.2.0", hyphenated
+    seen, outs = [], list(outputs or [])
+
+    class R:
+        def __init__(self, text):
+            self.returncode = 2 if text else 0
+            self.stdout, self.stderr = "", text
+
+    def fake_run(argv, **_k):
+        seen.append(argv)
+        return R(outs.pop(0) if outs else "")
+
+    real_run, real_sleep = esp32ident.subprocess.run, esp32ident.time.sleep
+    esp32ident.subprocess.run = fake_run
+    esp32ident.time.sleep = lambda _s: None
+    try:
+        e.run("/dev/x", "read-flash", "0", "16", "/tmp/o", **kw)
+    finally:
+        esp32ident.subprocess.run = real_run
+        esp32ident.time.sleep = real_sleep
+    return seen
+
+
+a = argv_for(True, before="no-reset", no_stub=True, after="no-reset")[0]
+check("--before reaches esptool with its value",
+      a[a.index("--before") + 1], "no-reset")
+check("--no-stub reaches esptool", "--no-stub" in a, True)
+check("both are GLOBAL options, placed before the subcommand",
+      max(a.index("--before"), a.index("--no-stub")) < a.index("read-flash"),
+      True)
+a = argv_for(False, before="no-reset")[0]
+check("esptool 4.x gets the underscore spelling of the value",
+      a[a.index("--before") + 1], "no_reset")
+a = argv_for(True)[0]
+check("neither appears unless asked for",
+      "--before" in a or "--no-stub" in a, False)
+
+GONE = "A fatal error occurred: Could not open /dev/x, the port is busy"
+check("a port that is not ready is still tried three times by default",
+      len(argv_for(True, outputs=[GONE, GONE, GONE])), 3)
+check("attempts=1 makes an EXPECTED failure cost one try",
+      len(argv_for(True, outputs=[GONE, GONE, GONE], attempts=1)), 1)
+
+
+print("\na board that re-enumerates into its ROM loader is recognised")
+
+RUN, ROM = "/dev/run", "/dev/rom"
+
+
+class Timeline:
+    """Fake clock + sleep, and a scripted answer to 'which ports exist now'."""
+    def __init__(self, frames):
+        self.t = 0.0
+        self.frames = list(frames)
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+    def ports(self):
+        frame = self.frames.pop(0) if len(self.frames) > 1 else self.frames[0]
+        return [{"device": d} for d in frame]
+
+
+def moved(frames, port=RUN, seen=(RUN,)):
+    tl = Timeline(frames)
+    real = esp32flash.enumerate_ports
+    esp32flash.enumerate_ports = tl.ports
+    try:
+        return moved_port(port, set(seen), wait=4.0, clock=tl.clock,
+                          sleep=tl.sleep)
+    finally:
+        esp32flash.enumerate_ports = real
+
+
+check("old port gone, exactly one new one: that is the board",
+      moved([[ROM]]), ROM)
+check("it may take a moment to appear",
+      moved([[], [], [ROM]]), ROM)
+check("old port still there: nothing moved", moved([[RUN]]), None)
+check("old port still there beside a newcomer: not this board",
+      moved([[RUN, ROM]]), None)
+check("TWO new ports: refuse to guess which is the board",
+      moved([[ROM, "/dev/other"]]), None)
+check("old port gone and nothing new: just unplugged", moved([[]]), None)
+check("a port that was already there is not 'new'",
+      moved([["/dev/bystander"]], seen=(RUN, "/dev/bystander")), None)
+
+
+print("\nSoftEntryEsp re-enters the loader only when the board has left it")
+
+
+class Board:
+    """
+    A native-USB board with a firmware port and a ROM-loader port.
+
+    after_session scripts what each loader session does to it, in order:
+    "stay" (loader remains), "leave" (reboots into firmware), or "hung"
+    (the session fails port-not-ready AND the board reboots -- what a loader
+    left behind by a stalled stub does when its port is next opened).
+    """
+    def __init__(self, state, after_session):
+        self.state = state
+        self.script = list(after_session)
+        self.calls = []
+        self.t = 0.0
+        self.version = "5.2.0-fake"
+
+    def clock(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+    def ports(self):
+        return [{"device": {"run": RUN, "rom": ROM}[self.state]}] \
+            if self.state in ("run", "rom") else []
+
+    def run(self, port, subcmd, *args, **kw):
+        self.calls.append({"port": port, "subcmd": subcmd, **kw})
+        if port == RUN and self.state == "run":
+            self.state = "rom"            # the firmware honours the reset...
+            return 2, "", GONE            # ...and the port vanishes under us
+        if port == ROM and self.state == "rom":
+            what = self.script.pop(0) if self.script else "stay"
+            if what == "hung":
+                self.state = "run"
+                return 2, "", GONE
+            if what == "leave":
+                self.state = "run"
+            if what == "vanish":
+                self.state = "none"
+            return 0, "ok", ""
+        return 2, "", GONE
+
+
+def soft_session(board, n, fresh=True):
+    """Make n proxy calls against a Board; return (results, board.calls)."""
+    real = esp32flash.enumerate_ports
+    esp32flash.enumerate_ports = board.ports
+    try:
+        proxy = SoftEntryEsp(board, RUN, ROM, fresh=fresh, clock=board.clock,
+                             sleep=board.sleep)
+        return [proxy.run("ignored", "flash-id") for _ in range(n)], \
+            board.calls
+    finally:
+        esp32flash.enumerate_ports = real
+
+
+out, calls = soft_session(Board("rom", ["stay"]), 1)
+check("a fresh loader is used directly, with no kick",
+      [(c["port"], c["subcmd"]) for c in calls], [(ROM, "flash-id")])
+check("and is never disturbed on connect", calls[0].get("before"), "no-reset")
+check("the caller's port argument is replaced by the loader's",
+      calls[0]["port"], ROM)
+
+out, calls = soft_session(Board("rom", ["stay", "stay"]), 2)
+check("a loader that STAYED is reused without a kick",
+      [c["port"] for c in calls], [ROM, ROM])
+
+out, calls = soft_session(Board("rom", ["leave", "stay"]), 2)
+check("a loader that LEFT is re-entered through the firmware port",
+      [c["port"] for c in calls], [ROM, RUN, ROM])
+check("the kick is a single attempt, since it is expected to fail",
+      calls[1].get("attempts"), 1)
+check("and both real sessions succeeded", [o[0] for o in out], [0, 0])
+
+out, calls = soft_session(Board("rom", ["stay", "hung", "stay"]), 2)
+check("a hung loader costs one failed open, then a re-entry and a retry",
+      [c["port"] for c in calls], [ROM, ROM, RUN, ROM])
+check("and the caller only ever sees the success", out[1][0], 0)
+
+out, calls = soft_session(Board("rom", ["stay", "hung", "hung"]), 2)
+check("it retries ONCE, not forever",
+      [c["port"] for c in calls], [ROM, ROM, RUN, ROM])
+check("and then reports the failure honestly", out[1][0], 2)
+
+out, calls = soft_session(Board("run", ["stay"]), 1, fresh=False)
+check("told the board is already back in its firmware, it kicks first",
+      [c["port"] for c in calls], [RUN, ROM])
+
+class Lingering(Board):
+    """Leaves the loader 1.5s AFTER its session closes, as the real board does."""
+    leave_at = None
+
+    def run(self, port, subcmd, *args, **kw):
+        was = self.state
+        out = super().run(port, subcmd, *args, **kw)
+        if port == ROM and was == "rom" and self.state == "run":
+            self.state, self.leave_at = "rom", self.t + 1.5
+        return out
+
+    def ports(self):
+        if self.leave_at is not None and self.t >= self.leave_at:
+            self.state, self.leave_at = "run", None
+        return super().ports()
+
+
+# The loader port is still enumerated for 1.5s before the reboot takes it
+# away. A proxy that trusted the first glance would open a port that is about
+# to vanish; this one must wait it out and then kick.
+out, calls = soft_session(Lingering("rom", ["leave", "stay"]), 2)
+check("a loader that is ABOUT to leave is not mistaken for one that stayed",
+      [c["port"] for c in calls], [ROM, RUN, ROM])
+
+
+class Blipping(Board):
+    """Stays in the loader, but drops off the bus for 0.75s as the stub exits."""
+    back_at = None
+
+    def run(self, port, subcmd, *args, **kw):
+        out = super().run(port, subcmd, *args, **kw)
+        if port == ROM and out[0] == 0:
+            self.back_at = self.t + 0.75
+        return out
+
+    def ports(self):
+        if self.back_at is not None:
+            if self.t < self.back_at:
+                return []
+            self.back_at = None
+        return super().ports()
+
+
+out, calls = soft_session(Blipping("rom", ["stay", "stay"]), 2)
+check("a loader that blips off the bus and returns is still reused",
+      [c["port"] for c in calls], [ROM, ROM])
+
+
+err = io.StringIO()
+try:
+    with contextlib.redirect_stderr(err):
+        soft_session(Board("rom", ["vanish"]), 2)
+    died = False
+except SystemExit:
+    died = True
+check("a board that disappears entirely stops the run", died, True)
+check("with an instruction, not a traceback",
+      "Tap RESET" in err.getvalue(), True)
+
+
+print("\ncmd_backup follows the board, and falls back when the stub stalls")
+
+
+class StubArgs(Args):
+    no_stub = False
+
+
+def backup_with(esp, args=None, moved_to=None, probe=None, ticks=None):
+    """cmd_backup against fakes; returns (manifest entry or None, stderr)."""
+    tmp = tempfile.mkdtemp()
+    saved = (esp32flash.BACKUPS, esp32flash.probe_silicon,
+             esp32flash.moved_port, esp32flash.enumerate_ports,
+             SoftEntryEsp.SETTLE, SoftEntryEsp.STEADY)
+    esp32flash.BACKUPS = tmp
+    esp32flash.probe_silicon = probe or (lambda e, p: SILICON)
+    esp32flash.moved_port = lambda *a, **k: moved_to
+    if hasattr(esp, "ports"):
+        esp32flash.enumerate_ports = esp.ports
+    SoftEntryEsp.SETTLE = SoftEntryEsp.STEADY = 0   # no real waiting in a unit test
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            try:
+                esp32flash.cmd_backup(esp, args or StubArgs(),
+                                      clock=FakeClock(ticks or
+                                                      [0.0, 1.0] * 6))
+            except SystemExit:
+                return None, err.getvalue()
+        with open(os.path.join(tmp, "aabbccddeeff", "manifest.json")) as fh:
+            return json.load(fh)["backups"][-1], err.getvalue()
+    finally:
+        (esp32flash.BACKUPS, esp32flash.probe_silicon, esp32flash.moved_port,
+         esp32flash.enumerate_ports, SoftEntryEsp.SETTLE,
+         SoftEntryEsp.STEADY) = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+esp = WritingEsp([(1, STALL), (0, "")])
+entry, said = backup_with(esp)
+reads = [c for c in esp.calls if c["subcmd"] == "read-flash"]
+check("a stalled stub is followed by exactly one ROM-loader read",
+      [bool(c.get("no_stub")) for c in reads], [False, True])
+check("the manifest says the image came through the ROM loader",
+      entry.get("no_stub"), True)
+check("both attempts are on record, and only the second is marked",
+      [(a["ok"], a.get("no_stub", False)) for a in entry["attempts"]],
+      [(False, False), (True, True)])
+check("the operator is told it is not a speed problem",
+      "not a speed problem" in said, True)
+check("and is offered the quick way out", "hold BOOT" in said, True)
+check("a board that did not move is not marked as software-entered",
+      "bootloader_entry" in entry, False)
+
+esp = WritingEsp([(0, "")])
+entry, said = backup_with(esp)
+check("an ordinary backup entry keeps its old shape",
+      "no_stub" in entry or "bootloader_entry" in entry, False)
+
+args = StubArgs()
+args.no_stub = True
+esp = WritingEsp([(0, "")])
+entry, said = backup_with(esp, args=args)
+reads = [c for c in esp.calls if c["subcmd"] == "read-flash"]
+check("--no-stub goes straight to the ROM loader, once",
+      [bool(c.get("no_stub")) for c in reads], [True])
+check("and is recorded", entry.get("no_stub"), True)
+
+esp = WritingEsp([(1, STALL), (1, STALL)])
+entry, said = backup_with(esp)
+check("a ROM read that fails too ends the run, with nothing recorded",
+      entry, None)
+check("and names the cause", "Packet content transfer stopped" in said, True)
+
+
+class WritingBoard(Board):
+    """Board that also produces the image a read-flash would have written."""
+    def __init__(self, state, after_session, stall_stub=True):
+        super().__init__(state, after_session)
+        self.stall_stub = stall_stub
+
+    def run(self, port, subcmd, *args, **kw):
+        if (subcmd == "read-flash" and port == ROM and self.state == "rom"
+                and self.stall_stub and not kw.get("no_stub")):
+            self.calls.append({"port": port, "subcmd": subcmd, **kw})
+            return 2, "", STALL            # hangs on the loader port
+        rc, so, se = super().run(port, subcmd, *args, **kw)
+        if rc == 0 and subcmd == "read-flash":
+            with open(args[2], "wb") as fh:
+                fh.write(b"\0" * int(args[1]))
+        return rc, so, se
+
+
+def probe_through(esp, port):
+    """probe_silicon stand-in that really issues a flash-id via `esp`."""
+    rc, so, se = esp.run(port, "flash-id", after="no-reset")
+    if rc != 0:
+        return {"_probe_error": {"value": se}}, {}
+    return SILICON
+
+
+class RunArgs(StubArgs):
+    port = RUN
+
+
+# Started on the FIRMWARE port: the probe kicks the board into its loader,
+# the stub read stalls and leaves the loader hung, and the ROM read succeeds
+# after a re-entry. This is the sequence measured on the QT Py.
+board = WritingBoard("run", ["stay", "hung", "leave"])
+entry, said = backup_with(board, args=RunArgs(), moved_to=ROM,
+                          probe=probe_through)
+check("from run mode: the backup completes with no button pressed",
+      entry is not None and entry.get("no_stub"), True)
+check("and records that the loader was entered by software",
+      entry and entry.get("bootloader_entry"), "software")
+check("every session on the loader used --before no-reset",
+      all(c.get("before") == "no-reset" for c in board.calls
+          if c["port"] == ROM), True)
+check("the operator is told the board moved",
+      f"{RUN} vanished and {ROM} appeared" in said, True)
+check("and where it ended up, by looking",
+      f"back in its FIRMWARE on {RUN}" in said, True)
+
+
+class RomArgs(StubArgs):
+    port = ROM
+
+
+# Started on the LOADER port of a software-entered board: nothing has shown
+# where the firmware lives until the stalled session sends the board back.
+board = WritingBoard("rom", ["stay", "hung", "leave"])
+entry, said = backup_with(board, args=RomArgs(), moved_to=RUN,
+                          probe=probe_through)
+check("from a software-entered loader: the backup also completes",
+      entry is not None and entry.get("no_stub"), True)
+check("having learned the firmware port from where the board reappeared",
+      f"Re-entering it through {RUN}" in said, True)
+check("and is recorded as software entry",
+      entry and entry.get("bootloader_entry"), "software")
+
+
+print("\nthe write commands refuse a software-entered loader instead of following it")
+
+
+def refuse(cmd):
+    tmp = tempfile.mkdtemp()
+    make_board(tmp)
+    saved = (esp32flash.BACKUPS, esp32flash.probe_silicon,
+             esp32flash.moved_port)
+    esp32flash.BACKUPS = tmp
+    esp32flash.probe_silicon = lambda e, p: ({"_probe_error":
+                                              {"value": GONE}}, {})
+    esp32flash.moved_port = lambda *a, **k: ROM
+    esp = RecordingEsp([(0, "")] * 4)
+
+    class A:
+        port, timeout, baud, after = RUN, 60, None, "hard-reset"
+        yes, no_backup_i_accept_the_risk = True, False
+        file, image, address, size = None, IMG, "0x10000", None
+    err, code = io.StringIO(), None
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            {"restore": esp32flash.cmd_restore, "flash": esp32flash.cmd_flash,
+             "erase": esp32flash.cmd_erase}[cmd](esp, A())
+    except SystemExit as e:
+        code = e.code
+    finally:
+        (esp32flash.BACKUPS, esp32flash.probe_silicon,
+         esp32flash.moved_port) = saved
+        shutil.rmtree(tmp, ignore_errors=True)
+    writes = [c for c in esp.calls
+              if c["subcmd"] in ("write-flash", "erase-flash")]
+    return code, err.getvalue(), writes
+
+
+for cmd in ("restore", "flash", "erase"):
+    code, said, writes = refuse(cmd)
+    check(f"{cmd} stops with its own exit code", code, 6)
+    check(f"{cmd} wrote nothing", writes, [])
+    check(f"{cmd} says how to enter the loader by hand",
+          "hold BOOT, tap RESET" in said and f"--port {ROM}" in said, True)
+
+print("\na failure says what happened at every step, not only at the last one")
+
+DIED = ("A fatal error occurred: Could not open /dev/x, the port is busy or "
+        "doesn't exist.\n([Errno 6] Device not configured)")
+NOFILE = ("A fatal error occurred: Could not open /dev/x, the port is busy or "
+          "doesn't exist.\n([Errno 2] No such file or directory: '/dev/x')")
+
+
+def result_for(outputs, **kw):
+    """Esptool.run against scripted esptool output; returns (rc, out, err)."""
+    e = esp32ident.Esptool.__new__(esp32ident.Esptool)
+    e.exe, e.version, e.hyphenated = "esptool", "5.2.0", True
+    outs = list(outputs)
+
+    class R:
+        def __init__(self, text):
+            self.returncode = 2 if text else 0
+            self.stdout, self.stderr = ("ok", "") if not text else ("", text)
+
+    real_run, real_sleep = esp32ident.subprocess.run, esp32ident.time.sleep
+    esp32ident.subprocess.run = lambda argv, **_k: R(outs.pop(0))
+    esp32ident.time.sleep = lambda _s: None
+    try:
+        return e.run("/dev/x", "flash-id", **kw)
+    finally:
+        esp32ident.subprocess.run = real_run
+        esp32ident.time.sleep = real_sleep
+
+
+# The shape of the real failure: the port dies under the first attempt, and
+# the retries can only report that it is gone.
+rc, so, se = result_for([DIED, NOFILE, NOFILE])
+check("the FIRST attempt's reason survives the retries",
+      "esptool attempt 1 of 3 (retried): A fatal error occurred: Could not "
+      "open /dev/x, the port is busy or doesn't exist. "
+      "([Errno 6] Device not configured)" in so, True)
+check("so does the second's", "esptool attempt 2 of 3 (retried):" in so, True)
+check("the last attempt is shown once, by its own output",
+      "attempt 3 of 3" in so + se, False)
+check("and that output is returned untouched", se, NOFILE)
+report = esptool_failure(so + se)
+check("the report lists them in the order they happened",
+      report.index("attempt 1 of 3") < report.index("attempt 2 of 3")
+      < report.index("  A fatal error occurred"), True)
+check("a retried attempt is a cause line whatever words esptool used",
+      "  esptool attempt 1 of 2 (retried): OSError: [Errno 6] Device not "
+      "configured" in esptool_failure(
+          "esptool attempt 1 of 2 (retried): OSError: [Errno 6] Device not "
+          "configured\n" + "x" * 3000 + "\n" + NOFILE), True)
+check("the retried attempts are still recognised as port-not-ready",
+      esp32ident.Esptool._port_not_ready(so + se), True)
+
+rc, so, se = result_for([DIED, ""])
+check("a retry that SUCCEEDS returns clean output, no notes",
+      (rc, so, se), (0, "ok", ""))
+rc, so, se = result_for([DIED], attempts=1)
+check("a single attempt has nothing to add", (so, se), ("", DIED))
+
+first = esp32ident.Esptool._first_error
+check("no recognisable error line: the last line stands in for it",
+      first("Connecting...\nsomething odd\n"), "something odd")
+check("no output at all is said so", first(""), "(no output)")
+# Verbatim shape of the stalled stub's output: the cause sits in a traceback,
+# above Python's own line about exception chaining.
+check("traceback glue is never mistaken for the reason",
+      first("Traceback (most recent call last):\n"
+            "esptool.util.FatalError: Packet content transfer stopped\n"
+            "During handling of the above exception, another exception "
+            "occurred:\n"
+            "A fatal error occurred: The chip stopped responding.\n"),
+      "esptool.util.FatalError: Packet content transfer stopped")
+check("a serial exception is named with its errno",
+      first("esptool v5.2.0\nA serial exception error occurred: Could not "
+            "configure port: (6, 'Device not configured')\n"),
+      "A serial exception error occurred: Could not configure port: "
+      "(6, 'Device not configured')")
+
+
+def soft_proxy(board, n, fresh=True):
+    """Like soft_session, but hands back the proxy so its trail can be read."""
+    real = esp32flash.enumerate_ports
+    esp32flash.enumerate_ports = board.ports
+    try:
+        proxy = SoftEntryEsp(board, RUN, ROM, fresh=fresh, clock=board.clock,
+                             sleep=board.sleep)
+        for _ in range(n):
+            proxy.run("ignored", "read-flash", no_stub=True, after="no-reset")
+        return proxy
+    finally:
+        esp32flash.enumerate_ports = real
+
+
+def in_order(text, *parts):
+    at = -1
+    for p in parts:
+        at = text.find(p, at + 1)
+        if at < 0:
+            return p
+    return True
+
+
+trail = soft_proxy(Board("rom", ["stay", "hung", "hung"]), 2).trail_text()
+check("the trail records every observation and action, in order",
+      in_order(trail,
+               f"loader newly entered on {ROM}",
+               f"read-flash --no-stub --after no-reset on {ROM}: rc 0",
+               f"still in the loader on {ROM}",
+               f"on {ROM}: rc 2", "port now GONE",
+               f"back in its firmware on {RUN}",
+               f"reset request sent through {RUN}",
+               f"loader appeared on {ROM}",
+               f"on {ROM}: rc 2"), True)
+check("each line carries the reason esptool gave",
+      trail.count("Could not open /dev/x"), 3)
+check("and when it happened", "    0.0s  " in trail and "s  board watched" in trail,
+      True)
+check("a proxy that has done nothing has nothing to say",
+      SoftEntryEsp(Board("rom", []), RUN, ROM).trail_text(), "")
+
+# The run that prompted this: stub stalls, the hung loader is re-entered, and
+# the ROM read fails as well. Before, the report was one "No such file" line.
+board = WritingBoard("run", ["stay", "hung", "hung"])
+entry, said = backup_with(board, args=RunArgs(), moved_to=ROM,
+                          probe=probe_through)
+check("a backup that fails after following the board records nothing",
+      entry, None)
+check("and its report shows the proxy's trail",
+      in_order(said, "read-flash failed", "What this tool saw and did",
+               f"back in its firmware on {RUN}",
+               f"reset request sent through {RUN}"), True)
+check("and each read attempt with how it was made",
+      in_order(said, "Read attempts, in order:", "stub: failed",
+               "ROM loader (no stub): failed"), True)
+check("it says the loader did not last, and that nothing was changed",
+      in_order(said, "did not last the read",
+               "Nothing on the chip was changed"), True)
+check("where the board is now, by looking",
+      f"The board is now back in its firmware on {RUN}" in said, True)
+check("and the by-hand route, with the port to use",
+      in_order(said, "hold BOOT, tap RESET", f"backup --port {ROM}"), True)
+
+esp = WritingEsp([(1, STALL), (1, STALL)])
+entry, said = backup_with(esp)
+check("a board that never moved gets no trail",
+      "What this tool saw and did" in said, False)
+
+err = io.StringIO()
+try:
+    with contextlib.redirect_stderr(err):
+        soft_session(Board("rom", ["vanish"]), 2)
+except SystemExit:
+    pass
+check("a board that disappears is reported with the trail too",
+      in_order(err.getvalue(), "Tap RESET", "What this tool saw and did",
+               "on neither port"), True)
+
 print()
 if FAIL:
     print(f"{len(FAIL)} FAILURE(S): {', '.join(FAIL)}")

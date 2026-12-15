@@ -68,7 +68,7 @@ automatically when you work in this repo.
 | `tools/validate_profiles.py` | Enforces provenance rules; `--todo` lists open research, `--stale` which profiles a re-probe would improve |
 | `tools/doctor.py` | Is it operational *here*? Versions, wiring, writability |
 | `tools/usbwatch.py` | Watches USB devices arrive and leave, and says what each identity *means* |
-| `tools/test_*.py` | 451 assertions across 9 files; no hardware needed |
+| `tools/test_*.py` | 565 assertions across 9 files; no hardware needed |
 | `smoke.sh` | One command: readiness + unit + schema + real ESP-IDF and PlatformIO builds |
 | `boards/` | One profile per physical board, keyed by eFuse MAC. **The asset — commit these** |
 | `templates/idf-base/` | **The default.** ESP-IDF starter that drives no peripheral at all |
@@ -1170,6 +1170,133 @@ an existing explanation in the same document was given a new one.** The invented
 mechanism was independently true — USB-OTG really is firmware-provided — which
 is exactly what made it comfortable enough to publish without checking whether
 the repo had already answered the question.
+
+### A loader the firmware entered is not the loader you entered by hand
+
+Measured 2026-12-15 on the QT Py ESP32-S2 (`d4f98d66124a`) running an Arduino
+sketch with TinyUSB CDC. `backup` was pointed at the firmware's port with no
+button pressed, and failed in three separate ways. Two were this repo's bugs and
+one is the board.
+
+**Bug 1 — options before the subcommand were dropped.**
+`esp32flash.py --port P --after no-reset backup` parsed, ran, and used neither
+value. The shared options are declared on a parent parser that every subparser
+inherits, and `set_defaults()` on the top-level parser rewrote the defaults on
+those shared actions, so the subparser overwrote what the main parser had just
+read. This is the `--after` bug a third time, one level further out. Options are
+now honoured on either side of the subcommand, and the tests parse both orders.
+
+**Bug 2 — the failure report hid the failure.** The report was the last 1500
+characters of esptool's output. esptool 5.x runs its teardown after a failed
+command, the teardown fails as well, and its traceback is about 1500 characters
+long: the report was reliably one traceback about the wrong error. The same thing
+happened one layer down, where a port-not-ready retry returned only the last
+attempt, so "the port died under me" was replaced by "no such file". The report
+now lists esptool's error lines in order, every retried attempt, each read
+attempt and how it was made, and — when the board moved ports — everything the
+tool saw and did, with timestamps.
+
+**The board.** esptool's default connect reset, sent to the firmware's port,
+makes the sketch reboot into the ROM loader. The firmware port
+(`/dev/cu.usbmodem1101`, `239a:8111`) vanishes under esptool and the loader
+appears about 0.3s later somewhere else (`/dev/cu.usbmodem01`, `303a:0002`).
+That loader is not equivalent to one entered with BOOT+RESET:
+
+| what was done to the software-entered loader | what it did |
+|---|---|
+| nothing | stayed (watched 45s) |
+| stub session ending `--after no-reset` | stayed (watched 35s) |
+| ROM-only session (`--no-stub flash-id`) | back in the firmware within 2s |
+| port closed with the stub still running | back in the firmware at 1.5s |
+| `read-flash` through the stub | **stalled after block 0x6000**: *"Packet content transfer stopped"*, at 115200 and at 460800 alike |
+| port next opened after that stall | back in the firmware |
+| `read-flash --no-stub` | **worked three times** (4MB in 1722s at ~2.4 KB/s with a valid app SHA-256; 256KB in 111s and 113s) and was **cut off mid-read twice** (see below) |
+
+The stall is not a speed failure — it does not move with the baud rate — so the
+ladder no longer steps down on it. It is not a watchdog either: the RTC watchdog
+and both timer-group watchdogs read disabled, and an idle stub answered register
+reads for 8s. **The cause is not known.** The same board entered by hand read
+4MB through the stub in 33s in September; that was not repeated on this date.
+
+**What `backup` does now:**
+
+- If the port vanishes and exactly one new USB serial port appears, it follows
+  the board there and says so. Two new ports is a refusal, not a guess.
+- Before every session on such a loader it *watches* where the board is (the
+  loader must be continuously present for 4s to count as having stayed) and
+  re-enters through the firmware port if the board went back.
+- A stub stall falls back to the ROM loader, once, with the time it will take
+  stated up front. `--no-stub` goes there directly.
+- The manifest entry records `"no_stub": true` and
+  `"bootloader_entry": "software"` when they apply, because a ROM read is ~50x
+  slower than a stub read at the same nominal baud.
+- At the end it reports where the board actually is, by looking.
+
+**`restore`, `flash` and `erase` do not follow.** They stop with exit code 6 and
+ask for BOOT+RESET. A loader that can leave between sessions has been measured
+for reads only, and a write that loses its loader halfway is the accident this
+repo exists to prevent.
+
+**Verified on hardware:** both start states, with esptool's default
+`--after hard-reset` — from the firmware port and from the already-entered
+loader port — completed a 256KB read with no button pressed, and three
+independent reads agreed byte for byte outside `nvs`.
+
+**Then it failed, and the new report showed how.** The same 256KB run with
+`--after no-reset` from the firmware port, 19:34 the same evening:
+
+```
+  0.0s  loader newly entered on /dev/cu.usbmodem01; used as is
+  2.7s  flash-id --after no-reset: rc 0
+  7.4s  board watched: still in the loader (4s steady)
+ 11.7s  read-flash (stub): rc 2 after 4s        <- the stall
+ 13.5s  board watched: back in its firmware on /dev/cu.usbmodem1101
+ 18.8s  reset request sent; loader appeared on /dev/cu.usbmodem01
+125.7s  read-flash --no-stub: rc 2 after 105s   <- "Device not configured"
+130.9s  board back in its firmware; re-entered
+167.4s  read-flash --no-stub: rc 2 after 34s    <- "Device not configured"
+```
+
+The tool did what it is built to do — followed, fell back, re-entered, retried
+once, stopped. What failed is the board: **the software-entered loader dropped
+off the bus in the middle of a ROM-loader read**, about 100s into the first
+attempt and 29s into the second, and came back as the firmware. An earlier run
+that evening had failed the same way with only its last line captured.
+
+So the ROM-loader fallback is **not reliable on this board**: three reads
+completed and at least two were cut short, with nothing in the commands to tell
+them apart. Whether `--after no-reset` has anything to do with it is not known;
+it is passed only to esptool's teardown and the reads died long before that.
+A flaky cable would look the same. Nothing was written to the chip in any of
+it.
+
+Two things this corrects. The comment that explained an earlier failure as *"the
+chip hangs on the loader port until the port is next opened"* was a guess: here
+the board was back in its firmware two seconds after the stall, with no open in
+between. And the report used to end at *"No such file or directory"*, which was
+the third retry describing a port that had already gone; the first attempt's
+*"Device not configured"* is the line that matters and is now kept.
+
+**What stands, and what no longer does.** Entering the loader by hand (hold
+BOOT, tap RESET) and running `backup --port <loader port>` read 4MB through the
+stub in 33s in September. That is one run, three months old.
+
+Later the same evening three more runs were started directly on the loader port.
+The stub stalled in all three. The ROM reads that followed were cut off after
+about 21s and 30s, and once the reset request sent through the firmware port did
+not bring the loader back within 15s. **Whether BOOT+RESET was pressed before
+those runs was not recorded**, so they do not say whether hand entry still
+avoids the stall. If it does not, the stall has nothing to do with how the
+loader was entered, the heading of this section is wrong, and September needs
+another explanation: the bootloader bytes and esptool 5.2.0 are the same now as
+then, and the application in `ota_0` is not.
+
+Also unproven: the comment in `SoftEntryEsp` that a hand-entered loader comes
+back as a loader after a session. Nothing here tested it, and the `--after`
+notes above record this board booting its firmware after a reset from a
+hand-entered loader.
+
+The refusal of the write commands is covered by unit tests only.
 
 ### Not validated
 

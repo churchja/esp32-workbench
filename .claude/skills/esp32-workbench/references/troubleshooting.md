@@ -19,6 +19,36 @@ Work through these in order; each is more intrusive than the last.
    powered hub or a different port. Boards with displays and radios draw more
    than some hubs deliver.
 
+### The port moved the moment esptool connected
+
+A native-USB board running TinyUSB firmware (seen: QT Py ESP32-S2) reboots into
+its ROM loader when esptool sends its connect reset, and the loader comes up on
+a **different port**. Measured behaviour, in `README.md` under *"A loader the
+firmware entered is not the loader you entered by hand"*.
+
+- **Prefer entering the loader by hand**: hold **BOOT**, tap **RESET**, then
+  `backup --port <loader port>`. Entered that way the stub read 4MB in 33s in
+  September. Three later runs on the loader port stalled all the same, with the
+  entry method unrecorded -- so **write down how the loader was entered** each
+  time; it is the open question for this board.
+- `esp32flash.py backup` on the firmware port follows the board by itself and
+  prints that it did. Expect *"esptool's flasher stub stalled mid-read"*
+  followed by a slow ROM-loader read: about 2.4 KB/s, so **29 minutes for
+  4MB**. That is the measured rate, not a hang. It is **best effort**: of the
+  reads measured, three completed and at least two were cut off when the board
+  left its loader (*"Device not configured"*). Cause unknown. If it fails, do not
+  loop on it — use the by-hand route.
+- `backup --no-stub` skips the stub attempt. Use it when the stall is already
+  known; never as a default.
+- `restore`, `flash` and `erase` **refuse** such a board with exit code 6.
+  That is deliberate. Enter the loader by hand and pass `--port`.
+- A failed run prints what it saw at each step. Read that list before
+  theorising — the last esptool error alone is usually "No such file", which
+  only says the port had already gone.
+- Options go on either side of the subcommand:
+  `esp32flash.py --after no-reset backup` and
+  `esp32flash.py backup --after no-reset` are the same command.
+
 ## Vision debugging — use this, it is the highest-leverage tool here
 
 When the board runs but looks wrong, **ask the user to photograph the screen
