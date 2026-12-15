@@ -90,9 +90,14 @@ def looks_like_baud_failure(output):
 #
 # What it is NOT, each ruled out on the hardware: a watchdog (RTC WDT and both
 # timer-group WDTs read disabled, SWD on auto-feed) and a stub that dies on its
-# own (it answered register reads for 8s idle). The cause is not known. The
-# same board, entered by hand with BOOT+RESET, read 4MB through the stub in 33s
-# on 2026-09-04.
+# own (it answered register reads for 8s idle). The cause is not known.
+#
+# It is NOT the way the loader was entered, which is what this comment first
+# implied: the same evening the stub stalled three times out of three after
+# BOOT+RESET by hand. Nor is it the data: the board read 4MB through the stub
+# in 33s on 2026-09-04, and blocks 0x0000-0x8FFF are byte-identical in that
+# image and this one. Whatever changed is outside the flash at that address --
+# host, cable or port, or what is now wired to the board's pins.
 STUB_STALL_MARKERS = ("packet content transfer stopped",)
 
 # ROM-loader read rate, measured: 4194304 bytes in 1722.3s over USB-OTG.
@@ -759,9 +764,11 @@ def cmd_backup(esp, args, clock=time.monotonic):
             # there; the port it reappears on is its run port.
             moved = moved_port(port, seen, wait=6.0)
             if moved:
-                info(f"{port} vanished and {moved} appeared: this ROM loader "
-                     f"was entered by software and has rebooted into its "
-                     f"firmware. Re-entering it through {moved}.")
+                # However it was entered: a loader reached with BOOT+RESET
+                # did exactly this too, three times, on 2026-12-15.
+                info(f"{port} vanished and {moved} appeared: the board has "
+                     f"left its ROM loader and is running its firmware. "
+                     f"Re-entering it through {moved}.")
                 soft = esp = SoftEntryEsp(esp, moved, port, fresh=False)
         if stalled and not no_stub:
             # Not a rung of the baud ladder: the stall is at the same block
@@ -770,9 +777,10 @@ def cmd_backup(esp, args, clock=time.monotonic):
                  f"transfer stopped\"). That is not a speed problem, so it is "
                  f"not being retried slower. Falling back to the ROM loader "
                  f"without the stub: about {rom_minutes:.0f} min for this "
-                 f"flash. The quick alternative is to stop now, hold BOOT, "
-                 f"tap RESET, and re-run -- entered by hand, the stub has "
-                 f"worked.")
+                 f"flash. Entering the loader by hand (hold BOOT, tap RESET) "
+                 f"did NOT avoid this stall on the board where it was first "
+                 f"seen, so there is no quicker route to offer; a different "
+                 f"cable or USB port is the untried variable.")
             no_stub = True
             continue
         if moved and gone and not raced:
@@ -793,10 +801,11 @@ def cmd_backup(esp, args, clock=time.monotonic):
                     f"  python3 tools/esp32flash.py backup --baud 921600\n"
                     f"or allow more time with --timeout.")
         elif looks_like_stub_stall(so + se):
-            hint = ("\n\nThe stub stalled mid-read. Enter the loader by hand "
-                    "(hold BOOT, tap RESET) and re-run, or read through the "
-                    "ROM loader with:\n"
-                    "  python3 tools/esp32flash.py backup --no-stub")
+            hint = ("\n\nThe stub stalled mid-read. Read through the ROM "
+                    "loader instead (slow: about 2.4 KB/s):\n"
+                    "  python3 tools/esp32flash.py backup --no-stub\n"
+                    "Try a different cable or USB port first; entering the "
+                    "loader by hand has not been seen to help.")
         rungs = "\n\nRead attempts, in order:\n" + "\n".join(
             f"  {a['baud']} baud, {'ROM loader (no stub)' if a.get('no_stub') else 'stub'}: "
             f"{'ok' if a['ok'] else 'failed'} after {a['seconds']:.0f}s"
@@ -805,8 +814,8 @@ def cmd_backup(esp, args, clock=time.monotonic):
         if soft:
             trail = soft.trail_text()
             if Esptool._port_not_ready(so + se):
-                # Say where the board is NOW, by looking, and give the one
-                # route that has never failed on this class of board.
+                # Say where the board is NOW, by looking, and name the one
+                # combination nobody has tried yet -- as untried, not as a fix.
                 where = soft.settled(secs=8)
                 now = {"run": f"back in its firmware on {soft.run_port}",
                        "rom": f"in its ROM loader on {soft.rom_port}",
@@ -814,10 +823,14 @@ def cmd_backup(esp, args, clock=time.monotonic):
                 hint += (f"\n\nThe ROM loader this board's firmware put it in "
                          f"did not last the read: the port went away under "
                          f"esptool. Nothing on the chip was changed. The board "
-                         f"is now {now}.\nEnter the loader by hand instead -- "
-                         f"hold BOOT, tap RESET, release BOOT -- then:\n"
-                         f"  python3 tools/esp32flash.py backup --port "
-                         f"{soft.rom_port}")
+                         f"is now {now}.\nThis read has completed on some "
+                         f"runs and been cut off on others, cause unknown. "
+                         f"Before retrying, change the cable or USB port. "
+                         f"Untried so far: a loader entered by hand (hold "
+                         f"BOOT, tap RESET, release BOOT) read without the "
+                         f"stub:\n"
+                         f"  python3 tools/esp32flash.py backup --no-stub "
+                         f"--port {soft.rom_port}")
         die("read-flash failed:\n" + esptool_failure(so + se) + hint + rungs
             + trail)
 

@@ -68,7 +68,7 @@ automatically when you work in this repo.
 | `tools/validate_profiles.py` | Enforces provenance rules; `--todo` lists open research, `--stale` which profiles a re-probe would improve |
 | `tools/doctor.py` | Is it operational *here*? Versions, wiring, writability |
 | `tools/usbwatch.py` | Watches USB devices arrive and leave, and says what each identity *means* |
-| `tools/test_*.py` | 565 assertions across 9 files; no hardware needed |
+| `tools/test_*.py` | 566 assertions across 9 files; no hardware needed |
 | `smoke.sh` | One command: readiness + unit + schema + real ESP-IDF and PlatformIO builds |
 | `boards/` | One profile per physical board, keyed by eFuse MAC. **The asset — commit these** |
 | `templates/idf-base/` | **The default.** ESP-IDF starter that drives no peripheral at all |
@@ -1171,7 +1171,7 @@ mechanism was independently true — USB-OTG really is firmware-provided — whi
 is exactly what made it comfortable enough to publish without checking whether
 the repo had already answered the question.
 
-### A loader the firmware entered is not the loader you entered by hand
+### The QT Py S2 moves ports, and its stub read stalls however it is entered
 
 Measured 2026-12-15 on the QT Py ESP32-S2 (`d4f98d66124a`) running an Arduino
 sketch with TinyUSB CDC. `backup` was pointed at the firmware's port with no
@@ -1200,7 +1200,9 @@ tool saw and did, with timestamps.
 makes the sketch reboot into the ROM loader. The firmware port
 (`/dev/cu.usbmodem1101`, `239a:8111`) vanishes under esptool and the loader
 appears about 0.3s later somewhere else (`/dev/cu.usbmodem01`, `303a:0002`).
-That loader is not equivalent to one entered with BOOT+RESET:
+What that loader did next (every row was measured on a software-entered loader;
+the stall and the return to the firmware were later seen on a hand-entered one
+too):
 
 | what was done to the software-entered loader | what it did |
 |---|---|
@@ -1216,7 +1218,8 @@ The stall is not a speed failure — it does not move with the baud rate — so 
 ladder no longer steps down on it. It is not a watchdog either: the RTC watchdog
 and both timer-group watchdogs read disabled, and an idle stub answered register
 reads for 8s. **The cause is not known.** The same board entered by hand read
-4MB through the stub in 33s in September; that was not repeated on this date.
+4MB through the stub in 33s in September; repeated by hand later this evening,
+it stalled three times out of three (below).
 
 **What `backup` does now:**
 
@@ -1284,17 +1287,28 @@ stub in 33s in September. That is one run, three months old.
 Later the same evening three more runs were started directly on the loader port.
 The stub stalled in all three. The ROM reads that followed were cut off after
 about 21s and 30s, and once the reset request sent through the firmware port did
-not bring the loader back within 15s. **Whether BOOT+RESET was pressed before
-those runs was not recorded**, so they do not say whether hand entry still
-avoids the stall. If it does not, the stall has nothing to do with how the
-loader was entered, the heading of this section is wrong, and September needs
-another explanation: the bootloader bytes and esptool 5.2.0 are the same now as
-then, and the application in `ota_0` is not.
+not bring the loader back within 15s. **BOOT+RESET was pressed before each of
+them** (the operator's word; the tool cannot tell). So hand entry does not avoid
+the stall, the stall has nothing to do with how the loader was entered, and this
+section's first heading — *"A loader the firmware entered is not the loader you
+entered by hand"* — was wrong about the one thing that mattered. It has been
+renamed. A hand-entered loader also went back to the firmware after the stall,
+exactly as a software-entered one does.
 
-Also unproven: the comment in `SoftEntryEsp` that a hand-entered loader comes
-back as a loader after a session. Nothing here tested it, and the `--after`
-notes above record this board booting its firmware after a reset from a
-hand-entered loader.
+September therefore needs another explanation, and the flash contents are not
+it. Checked from the two saved images, no hardware involved: blocks
+`0x0000`–`0x8FFF` are byte-identical between them, and the block the stub never
+delivers (`0x6000`) frames to the same 4161-byte SLIP packet in both — not a
+multiple of the 64-byte USB packet, which rules out the missing-zero-length-
+packet stall as well. The same bytes went through the same esptool 5.2.0 stub in
+33s then and do not now.
+
+What is left is whatever changed outside the flash at that address: the host
+(macOS, pyserial), the cable or port, or what is now wired to the board's pins.
+None of these has been varied. **Not determined.**
+
+Untried, and the obvious next measurement: a hand-entered loader read with
+`backup --no-stub`, and any read at all on a different cable and port.
 
 The refusal of the write commands is covered by unit tests only.
 

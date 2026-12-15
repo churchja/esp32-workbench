@@ -941,7 +941,10 @@ check("both attempts are on record, and only the second is marked",
       [(False, False), (True, True)])
 check("the operator is told it is not a speed problem",
       "not a speed problem" in said, True)
-check("and is offered the quick way out", "hold BOOT" in said, True)
+check("and is NOT promised that entering by hand is quicker",
+      "did NOT avoid this stall" in said and "has worked" not in said, True)
+check("but is pointed at the variable nobody has changed yet",
+      "different cable or USB port" in said, True)
 check("a board that did not move is not marked as software-entered",
       "bootloader_entry" in entry, False)
 
@@ -1212,8 +1215,10 @@ check("it says the loader did not last, and that nothing was changed",
                "Nothing on the chip was changed"), True)
 check("where the board is now, by looking",
       f"The board is now back in its firmware on {RUN}" in said, True)
-check("and the by-hand route, with the port to use",
-      in_order(said, "hold BOOT, tap RESET", f"backup --port {ROM}"), True)
+check("the untried combination is offered AS untried, with the port to use",
+      in_order(said, "cause unknown", "change the cable or USB port",
+               "Untried so far", "hold BOOT, tap RESET",
+               f"backup --no-stub --port {ROM}"), True)
 
 esp = WritingEsp([(1, STALL), (1, STALL)])
 entry, said = backup_with(esp)

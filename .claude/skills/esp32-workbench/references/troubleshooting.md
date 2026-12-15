@@ -23,21 +23,23 @@ Work through these in order; each is more intrusive than the last.
 
 A native-USB board running TinyUSB firmware (seen: QT Py ESP32-S2) reboots into
 its ROM loader when esptool sends its connect reset, and the loader comes up on
-a **different port**. Measured behaviour, in `README.md` under *"A loader the
-firmware entered is not the loader you entered by hand"*.
+a **different port**. Measured behaviour, in `README.md` under *"The QT Py S2
+moves ports, and its stub read stalls however it is entered"*.
 
-- **Prefer entering the loader by hand**: hold **BOOT**, tap **RESET**, then
-  `backup --port <loader port>`. Entered that way the stub read 4MB in 33s in
-  September. Three later runs on the loader port stalled all the same, with the
-  entry method unrecorded -- so **write down how the loader was entered** each
-  time; it is the open question for this board.
+- **Entering the loader by hand does not fix the stall.** Hold BOOT, tap RESET,
+  `backup --port <loader port>` read 4MB in 33s in September and stalled three
+  times out of three in December, on the same flash contents. Do not tell the
+  user it is the quick route. What changed is unknown and outside the flash:
+  **vary the cable and the USB port first**, and say which were used.
+- Untried: a hand-entered loader read with `backup --no-stub --port <loader
+  port>`. Offer it as an experiment, not as a fix.
 - `esp32flash.py backup` on the firmware port follows the board by itself and
   prints that it did. Expect *"esptool's flasher stub stalled mid-read"*
   followed by a slow ROM-loader read: about 2.4 KB/s, so **29 minutes for
   4MB**. That is the measured rate, not a hang. It is **best effort**: of the
   reads measured, three completed and at least two were cut off when the board
   left its loader (*"Device not configured"*). Cause unknown. If it fails, do not
-  loop on it — use the by-hand route.
+  loop on it; read the trail it prints and change something physical.
 - `backup --no-stub` skips the stub attempt. Use it when the stall is already
   known; never as a default.
 - `restore`, `flash` and `erase` **refuse** such a board with exit code 6.
