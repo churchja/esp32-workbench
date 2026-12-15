@@ -1304,8 +1304,31 @@ packet stall as well. The same bytes went through the same esptool 5.2.0 stub in
 33s then and do not now.
 
 What is left is whatever changed outside the flash at that address: the host
-(macOS, pyserial), the cable or port, or what is now wired to the board's pins.
-None of these has been varied. **Not determined.**
+(macOS, pyserial), the cable or port, or what is wired to the board's pins.
+
+Three of those can be closed from records, without touching the board:
+
+- **The wiring did not change.** The board was already on its carrier PCB in
+  September (the operator's word).
+- **esptool, pyserial and Python did not change.** esptool 5.2.0, pyserial 3.5
+  and Python 3.13.1 were all installed on 2026-04-06 and not since.
+- **macOS did.** The September read ran on 26.6.2. The machine went to 26.7.1
+  on 2026-10-08 and to 27.0.1 on 2026-10-18.
+
+And the manifests in `backups/` say what that upgrade has and has not been
+tested against. Since 2026-10-18 there are some sixty stub reads on record, all
+clean — and **every one is a USB-Serial/JTAG part** (S3, plus the C6 and P4 just
+before). The last USB-OTG stub reads were on 2026-09-04 and -05, three boards,
+4MB in 33s each, all on macOS 26.6.2. Tonight's is the first USB-OTG read
+attempted on macOS 27.
+
+That makes "the stub's USB-OTG CDC against macOS 27" the leading suspect, and
+no more than that: one board, one cable, one evening. USB-Serial/JTAG is a
+different USB implementation in the chip, so its clean record says nothing
+either way. The cable and port have still not been varied. What would settle
+it is cheap: read **another USB-OTG board** (`d4f98d661364` or `3030f9837418`)
+on this machine. If it stalls after block `0x6000` too, it is the host and not
+this board. **Not determined.**
 
 Untried, and the obvious next measurement: a hand-entered loader read with
 `backup --no-stub`, and any read at all on a different cable and port.
