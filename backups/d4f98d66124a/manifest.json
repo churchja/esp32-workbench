@@ -48,6 +48,80 @@
       ],
       "baud": 115200,
       "esptool_version": "5.2.0"
+    },
+    {
+      "bootloader_entry": "software",
+      "file": "full-20261215T045218Z-4194304.bin",
+      "sha256": "2e494f143823aa233b430c1b4f251599e617055801849c4105214e82c90a59f6",
+      "bytes": 4194304,
+      "app_elf_sha256": "839e42830d938f5bc7130c6f11db4abb6ef5be5c29ae2af363afe6dd608d3ea4",
+      "created": "2026-12-15T04:53:48.018477+00:00",
+      "chip": "ESP32-S2FNR2 (revision v0.0)",
+      "read_seconds": 89.2,
+      "ladder_seconds": 89.2,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 89.2,
+          "ok": true
+        }
+      ],
+      "baud": 460800,
+      "esptool_version": "5.7.0"
+    },
+    {
+      "bootloader_entry": "software",
+      "piecewise": {
+        "passes": 1,
+        "pieces": 5,
+        "stalls": [],
+        "flash_md5_verified": true,
+        "planned_from": "full-20261215T045218Z-4194304.bin"
+      },
+      "file": "full-20261215T045534Z-4194304.bin",
+      "sha256": "9d76ebc77b3e6b0a101b8bcef5cd7f47f7d3cf642915d9de9cd9e5189c414a8e",
+      "bytes": 4194304,
+      "app_elf_sha256": "839e42830d938f5bc7130c6f11db4abb6ef5be5c29ae2af363afe6dd608d3ea4",
+      "created": "2026-12-15T04:56:54.349371+00:00",
+      "chip": "ESP32-S2FNR2 (revision v0.0)",
+      "read_seconds": 70.8,
+      "ladder_seconds": 80.0,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 9.2,
+          "ok": false
+        },
+        {
+          "baud": 460800,
+          "seconds": 70.8,
+          "ok": true,
+          "piecewise": true
+        }
+      ],
+      "baud": 460800,
+      "esptool_version": "5.7.0"
+    },
+    {
+      "bootloader_entry": "software",
+      "file": "full-20261215T051039Z-4194304.bin",
+      "sha256": "c5a276beae3783416a5f612a2b519c459f9a20307e34e142aeaa3fc66b47c207",
+      "bytes": 4194304,
+      "app_elf_sha256": "839e42830d938f5bc7130c6f11db4abb6ef5be5c29ae2af363afe6dd608d3ea4",
+      "created": "2026-12-15T05:12:11.684093+00:00",
+      "chip": "ESP32-S2FNR2 (revision v0.0)",
+      "read_seconds": 91.9,
+      "ladder_seconds": 91.9,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 91.9,
+          "ok": true
+        }
+      ],
+      "baud": 460800,
+      "esptool_version": "5.7.0",
+      "esptool_stub": "default"
     }
   ],
   "chip": "ESP32-S2FNR2 (revision v0.0)"
