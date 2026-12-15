@@ -1,0 +1,68 @@
+{
+  "mac": "e0:72:a1:fb:d2:b4",
+  "backups": [
+    {
+      "file": "full-20261207T214903Z-8388608.bin",
+      "sha256": "7ebeef0a21b839d83e1e3b4d7116294d72dedfa3225146cb2d49dee137fa6668",
+      "bytes": 8388608,
+      "app_elf_sha256": "776538c30a3abf3d942b56c08baafa8ef71c6add3e20bf8b52c77e71e6f06c88",
+      "created": "2026-12-07T21:55:18.037659+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 374.2,
+      "ladder_seconds": 374.2,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 374.2,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261208T195421Z-8388608.bin",
+      "sha256": "720dfce7a000ea94a5762c239a7c1c3aa87cfd5b2d9a420a6928ee7f6abb13b2",
+      "bytes": 8388608,
+      "app_elf_sha256": "eff87cec2882981fd6ddce5519e2ab0d3e9a1ca69a617cbccb93da5881268faa",
+      "created": "2026-12-08T20:00:37.512185+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 375.9,
+      "ladder_seconds": 375.9,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 375.9,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261208T204956Z-8388608.bin",
+      "sha256": "b02a31008463de47977ab09794e212ad578eeeb678fdfad3a15470c1988c8777",
+      "bytes": 8388608,
+      "app_elf_sha256": "231e7eefed41cf382092ab363698118d5da6056677feaec42fa14cf474b290f3",
+      "created": "2026-12-08T20:56:18.638254+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 374.6,
+      "ladder_seconds": 381.8,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 7.2,
+          "ok": false
+        },
+        {
+          "baud": 230400,
+          "seconds": 374.6,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    }
+  ],
+  "chip": "ESP32-S3 (QFN56) (revision v0.2)"
+}

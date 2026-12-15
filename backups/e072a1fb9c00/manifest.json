@@ -1,0 +1,468 @@
+{
+  "mac": "e0:72:a1:fb:9c:00",
+  "backups": [
+    {
+      "file": "full-20261108T073705Z-8388608.bin",
+      "sha256": "9a1c033c5e651d7920b11ee10f69b1987236bf7723fb4cd3eb8591c8273cf92c",
+      "bytes": 8388608,
+      "app_elf_sha256": "776538c30a3abf3d942b56c08baafa8ef71c6add3e20bf8b52c77e71e6f06c88",
+      "created": "2026-11-08T07:43:23.939183+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 373.2,
+      "ladder_seconds": 378.4,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 5.2,
+          "ok": false
+        },
+        {
+          "baud": 230400,
+          "seconds": 373.2,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261112T011445Z-8388608.bin",
+      "sha256": "237772d41f4dbc92872596c1bbfa0eab63bd0503b72084ce966e1899588fa2e2",
+      "bytes": 8388608,
+      "app_elf_sha256": "5eee28aa52427fb36d65d5d79549e88174a7355e1db6f542a084d987a28a8246",
+      "created": "2026-11-12T01:21:02.180250+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 371.2,
+      "ladder_seconds": 376.3,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 5.1,
+          "ok": false
+        },
+        {
+          "baud": 230400,
+          "seconds": 371.2,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261112T045605Z-8388608.bin",
+      "sha256": "abbbecbd0f6c563c1c0512367ff8dd9007099f22ea1dc738e4b7577c011b893e",
+      "bytes": 8388608,
+      "app_elf_sha256": "bec614bb4dcc4996b59142f02ef1d7572c3bfa6dddc691486367e052a7998efb",
+      "created": "2026-11-12T05:02:16.993919+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 371.2,
+      "ladder_seconds": 371.2,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 371.2,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261112T051955Z-8388608.bin",
+      "sha256": "7934213d50c4a5dced53b934393db852514caa5fb6a726e6f85b87cab8a61aa6",
+      "bytes": 8388608,
+      "app_elf_sha256": "cead119327cae3b4202b69d235d8759808bd25ecf6d48c788cc86f9963ce6b85",
+      "created": "2026-11-12T05:26:06.589807+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 371.2,
+      "ladder_seconds": 371.2,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 371.2,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261112T101307Z-8388608.bin",
+      "sha256": "0f5c922f49ee46ee3f5bfc377431b2321e576d296ff09cc79c7c50262b119f2f",
+      "bytes": 8388608,
+      "app_elf_sha256": "3b9bca5175e0a30f7421627221c573aa321f0e1acada9712980beedac7eb1f98",
+      "created": "2026-11-12T10:19:23.972173+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 371.1,
+      "ladder_seconds": 376.2,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 5.1,
+          "ok": false
+        },
+        {
+          "baud": 230400,
+          "seconds": 371.1,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261112T175517Z-8388608.bin",
+      "sha256": "f156285aec4ea9fd8271086d9b7d64436a3b52dee6c93cb3843b193724df7798",
+      "bytes": 8388608,
+      "app_elf_sha256": "f1c51ae27e75dc4657e10d4361d4697aa9ed3ffd623bc52595a330518930c7ea",
+      "created": "2026-11-12T18:01:32.830393+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 370.3,
+      "ladder_seconds": 375.4,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 5.1,
+          "ok": false
+        },
+        {
+          "baud": 230400,
+          "seconds": 370.3,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261112T200928Z-8388608.bin",
+      "sha256": "cfebe87e7c5ac07db15b2468c6388b48a343d7da414e9198e7b4c2e80371a2fa",
+      "bytes": 8388608,
+      "app_elf_sha256": "524ce340aa17a72cb906c2da7553aa65d59733a832b7e50310cbefdbe4dba83d",
+      "created": "2026-11-12T20:15:43.738766+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 369.8,
+      "ladder_seconds": 374.9,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 5.1,
+          "ok": false
+        },
+        {
+          "baud": 230400,
+          "seconds": 369.8,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T020542Z-8388608.bin",
+      "sha256": "a66e7216fbe4a9e242b898668a2a25530a27e8c79e3a5330e13ee4c996bbe27c",
+      "bytes": 8388608,
+      "app_elf_sha256": "2c1a15dca16a772cd098029698bfd44220eefe9407c2224f4d95d59862e37841",
+      "created": "2026-11-13T02:11:53.480496+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 370.7,
+      "ladder_seconds": 370.7,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 370.7,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T034547Z-8388608.bin",
+      "sha256": "2494d497069c2fdd37cb9a5571c0639aef2eed65d2e5bfd5c4d75825445a4ca0",
+      "bytes": 8388608,
+      "app_elf_sha256": "e7abd53396af200495a7ee30382284d5703ea13528cd53b29b1baa7b2e2cdf1e",
+      "created": "2026-11-13T03:51:57.507025+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 369.7,
+      "ladder_seconds": 369.7,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 369.7,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T054232Z-8388608.bin",
+      "sha256": "7cfbdd259835edf5a15459c65208e9cefd9dd4c2915a54cc0f6e574b3a099181",
+      "bytes": 8388608,
+      "app_elf_sha256": "92b057f727792b3f2b2b1fba345e0e1d5554ed46d46172b6ba7bfef876c9627e",
+      "created": "2026-11-13T05:48:42.168335+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 369.3,
+      "ladder_seconds": 369.3,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 369.3,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T055429Z-8388608.bin",
+      "sha256": "0f14a66493d310bc3c9db9daed7ef13b9a9df90e25f8b0d70b5821c884415304",
+      "bytes": 8388608,
+      "app_elf_sha256": "92b057f727792b3f2b2b1fba345e0e1d5554ed46d46172b6ba7bfef876c9627e",
+      "created": "2026-11-13T06:00:38.761925+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 369.3,
+      "ladder_seconds": 369.3,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 369.3,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T065044Z-8388608.bin",
+      "sha256": "4aedcfb50a035d6f3a63c33966593b97af582ec228427c56fdf516644317653a",
+      "bytes": 8388608,
+      "app_elf_sha256": "07f2de804ce858f71bdc506b9f36c7befec19732ceb8c77ce2376cf36d89af82",
+      "created": "2026-11-13T06:56:54.620849+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 370.2,
+      "ladder_seconds": 370.2,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 370.2,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T071740Z-8388608.bin",
+      "sha256": "0cc8682eff54ec31d91141becc868d7a7d3d2dea573839c7cdac533f9aad42a5",
+      "bytes": 8388608,
+      "app_elf_sha256": "c9e07a166f071ed80fcc8ed4afeeb8bf1cf928e9c542175dd0b074c72c93ec1b",
+      "created": "2026-11-13T07:23:50.466144+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 370.4,
+      "ladder_seconds": 370.4,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 370.4,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T073623Z-8388608.bin",
+      "sha256": "0cc8682eff54ec31d91141becc868d7a7d3d2dea573839c7cdac533f9aad42a5",
+      "bytes": 8388608,
+      "app_elf_sha256": "c9e07a166f071ed80fcc8ed4afeeb8bf1cf928e9c542175dd0b074c72c93ec1b",
+      "created": "2026-11-13T07:42:33.642636+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 370.5,
+      "ladder_seconds": 370.5,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 370.5,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T075458Z-8388608.bin",
+      "sha256": "0cc8682eff54ec31d91141becc868d7a7d3d2dea573839c7cdac533f9aad42a5",
+      "bytes": 8388608,
+      "app_elf_sha256": "c9e07a166f071ed80fcc8ed4afeeb8bf1cf928e9c542175dd0b074c72c93ec1b",
+      "created": "2026-11-13T08:01:09.515868+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 371.4,
+      "ladder_seconds": 371.4,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 371.4,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T144106Z-8388608.bin",
+      "sha256": "0cc8682eff54ec31d91141becc868d7a7d3d2dea573839c7cdac533f9aad42a5",
+      "bytes": 8388608,
+      "app_elf_sha256": "c9e07a166f071ed80fcc8ed4afeeb8bf1cf928e9c542175dd0b074c72c93ec1b",
+      "created": "2026-11-13T14:47:16.410523+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 369.8,
+      "ladder_seconds": 369.8,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 369.8,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T145727Z-8388608.bin",
+      "sha256": "a2562a0c269cddb6f3f6f98b6b68ca9b97ce7f22d5bcd68837dac08543fe6e94",
+      "bytes": 8388608,
+      "app_elf_sha256": "802f0a1e34b6877989c0a40283770bb808fd7fcef2309eb56067a048ab8072d6",
+      "created": "2026-11-13T15:03:37.497129+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 369.8,
+      "ladder_seconds": 369.8,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 369.8,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T162628Z-8388608.bin",
+      "sha256": "087f8b6ae132a5849216eb690a1bb94c1cf2170727b3bb6a2bcc15280c0437e5",
+      "bytes": 8388608,
+      "app_elf_sha256": "802f0a1e34b6877989c0a40283770bb808fd7fcef2309eb56067a048ab8072d6",
+      "created": "2026-11-13T16:32:38.127108+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 370.1,
+      "ladder_seconds": 370.1,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 370.1,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T163932Z-8388608.bin",
+      "sha256": "8890545e283e7e1909f2f9ce052388b2d213bf76d0df596042e5b26ada23cd6e",
+      "bytes": 8388608,
+      "app_elf_sha256": "bbcf6c0f7c8df254c235c0433c336b6edeb5409cef978b4a62f1b38d3b842a4d",
+      "created": "2026-11-13T16:45:42.614740+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 370.3,
+      "ladder_seconds": 370.3,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 370.3,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T182434Z-8388608.bin",
+      "sha256": "df7f58133f602e15d5a47f318b70ae57fd8d5d0f7f70352378c881d9fea17ec8",
+      "bytes": 8388608,
+      "app_elf_sha256": "bbcf6c0f7c8df254c235c0433c336b6edeb5409cef978b4a62f1b38d3b842a4d",
+      "created": "2026-11-13T18:30:43.548118+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 369.4,
+      "ladder_seconds": 369.4,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 369.4,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T183819Z-8388608.bin",
+      "sha256": "0c9239f0beda674758d1ca2305a0787f1dfa3acf26ac5fafaa6f18e607175b43",
+      "bytes": 8388608,
+      "app_elf_sha256": "aced683172a3db46ea0dceed9ac409522747df1b6a5db4ab192a66a7eb68cb84",
+      "created": "2026-11-13T18:44:29.156969+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 369.3,
+      "ladder_seconds": 369.3,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 369.3,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T212750Z-8388608.bin",
+      "sha256": "b1485eadc91e319270037185ec389253adf56767b231ae6562004882ce13bc9c",
+      "bytes": 8388608,
+      "app_elf_sha256": "aced683172a3db46ea0dceed9ac409522747df1b6a5db4ab192a66a7eb68cb84",
+      "created": "2026-11-13T21:34:00.186281+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 369.4,
+      "ladder_seconds": 369.4,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 369.4,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    },
+    {
+      "file": "full-20261113T214430Z-8388608.bin",
+      "sha256": "167df2e5e9d1a0195a3a20ec5a9450a081b402024366edaed9d1a4fec5d378c9",
+      "bytes": 8388608,
+      "app_elf_sha256": "12971b64984b91f102492e9f32924080775e5f4d5ff535bbe32e1649724aa1ae",
+      "created": "2026-11-13T21:50:39.536519+00:00",
+      "chip": "ESP32-S3 (QFN56) (revision v0.2)",
+      "read_seconds": 369.3,
+      "ladder_seconds": 369.3,
+      "attempts": [
+        {
+          "baud": 230400,
+          "seconds": 369.3,
+          "ok": true
+        }
+      ],
+      "baud": 230400,
+      "esptool_version": "5.2.0"
+    }
+  ],
+  "chip": "ESP32-S3 (QFN56) (revision v0.2)"
+}

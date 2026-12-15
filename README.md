@@ -154,9 +154,19 @@ what the tools actually recorded.
 | HoneyHoney Marauder Double Barrel — *2nd (Flipper-side) ESP32* | `ESP32-D0WD-V3` | `esp32` | 4MB | none | `CH340 bridge` | 5 | **230400** | `489d31027e98` |
 | ESP32-C6 devkit *(model not identified)* | `ESP32-C6FH4` | `esp32c6` | 4MB | none | `USB-Serial/JTAG` | 5 | **460800** | `e4b0634134d0` |
 | M5Stack Tab5 *(owner-confirmed)* | `ESP32-P4` | `esp32p4` | **16MB** | not probed *(32MB per vendor)* | `USB-Serial/JTAG` | 5 | **460800** | `e8f60ae2fbcd` |
+| ESP32-S3 board *(model not identified)* | `ESP32-S3` | `esp32s3` | 8MB | 8MB (AP_3v3) | `USB-Serial/JTAG` | 6 | **230400** *(backup ladder)* | `e072a1fb9c00` |
+| ESP32-S3 board *(model not identified)* | `ESP32-S3` | `esp32s3` | 8MB | 8MB (AP_3v3) | `USB-Serial/JTAG` | 6 | **230400** *(backup ladder)* | `e072a1fbd190` |
 
-Backup and hash-verify: **all fourteen profiled boards**. `backups/` holds
-**thirteen** directories, and the mismatch is the point — see below. Restore:
+The last two rows have no `board:` section in their profiles yet, so they carry
+no model name and no tested `read_baud_max`. Their baud figure is what the
+backup ladder recorded in `backups/<mac>/manifest.json` — 460800 failed and
+230400 read the full 8MB, on every backup that tried both — not a deliberate
+four-rate test like the other rows.
+
+Backup and hash-verify: **all sixteen profiled boards**. `backups/` holds
+**nineteen** directories, and the mismatch is the point — see below; two of
+the extra three (`e072a1fb9c74`, `e072a1fbd2b4`) are boards with verified
+backups and no profile yet. Restore:
 verified on the S3 devkit, both
 QT Pys, and the ESP8266, and performed on the LilyGo after its variant scan; the
 M5 Stamp, the Cardputer ADV and the Flipper module have not been written to.
@@ -247,7 +257,7 @@ interface**, not the individual board:
 | Interface | Boards | Max read baud |
 |---|---|---|
 | USB-OTG | **3** × ESP32-S2 | **460800** |
-| USB-Serial/JTAG | **6** × ESP32-S3 | 230400 |
+| USB-Serial/JTAG | **8** × ESP32-S3 | 230400 |
 | CH340 UART bridge | **2** — ESP8266 and classic ESP32 | 230400 |
 
 Every board within an interface agrees exactly, with **zero disagreement inside
@@ -268,7 +278,7 @@ The ladder is still the right design, but for the plainer reason: **no constant
 works.** 460800 makes S3 and ESP8266 backups *fail*; 115200 makes all three S2s
 four times slower than necessary. `esp32flash.py` negotiates rather than assumes.
 
-`n` is still small — fourteen boards, three interfaces. Treat the table as a
+`n` is still small — sixteen boards, three interfaces. Treat the table as a
 measured pattern, not a law. The CH340 row also acquired a wrinkle worth knowing:
 one physical board can expose **two connectors with different reset wiring**. On
 `489d31027e98` the micro-USB has full auto-reset while the USB-C has EN but not
