@@ -35,7 +35,11 @@ moves ports, and its stub read stalls however it is entered"*.
   on the data in each 4KB block (block `0x6000` of the stock QT Py bootloader
   is one), so it stalls at the same place on every board carrying those bytes,
   at every baud rate. Proven with eleven predicted reads; see the README.
-  USB-Serial/JTAG parts (S3, C6, P4) are not affected.
+  USB-Serial/JTAG parts (S3, C6, P4) are not affected. It is specific to
+  esptool's **legacy** stub: esptool 5.7.0's default stub read all of the same
+  frames on the same board, and 5.7.0 forced back to the legacy stub
+  (`ESPTOOL_STUB_VERSION=1`) stalled again. The workbench still runs 5.2.0 and
+  has not been validated on anything newer; do not upgrade it as a side effect.
 - Untried: a hand-entered loader read with `backup --no-stub --port <loader
   port>`. Offer it as an experiment, not as a fix.
 - `esp32flash.py backup` on the firmware port follows the board by itself and

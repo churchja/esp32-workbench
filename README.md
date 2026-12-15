@@ -1462,6 +1462,37 @@ this way; nor has a loader entered with BOOT+RESET, a flash larger than 4MB,
 or any other USB-OTG board. The fallbacks to the ROM loader are covered by
 unit tests only.
 
+**And it is the legacy stub, not esptool's host code.** esptool 5.3.0 made a
+rewritten flasher stub the default; 5.7.0 ships both and
+`ESPTOOL_STUB_VERSION=1` selects the old one. 5.7.0 was installed in a
+virtualenv of its own (the workbench still runs 5.2.0) and the reads the frame
+rule says must stall were made three ways on board A, same cable, same port,
+same evening:
+
+| read | 5.2.0 | 5.7.0, new stub | 5.7.0, legacy stub |
+|---|---|---|---|
+| `0x1000`+`0x800` (control, frame 2050) | ok | ok | ok |
+| `0x6000`+`0x1000` (4161) | **stall** | ok | **stall** |
+| `0x1000`+`0x7F` (129) | *(stalled earlier)* | ok | **stall** |
+| `0x26F3`+`0x800` (2113) | *(stalled earlier)* | ok | **stall** |
+| `0x2B4F4`+`0x1000` | *(stalled earlier)* | ok | **stall** |
+| `0x0`+`0x400000`, the whole flash | *(stalls at `0x6000`)* | ok, 89s | **stall** |
+
+Every read the new stub returned matched the reference image; the whole-flash
+read differs from it only inside `nvs`. So the same host code stalls with the
+old stub and does not with the new one. What "the host changed" now means is
+narrower: the legacy stub ends an N×64+1 transfer in a way macOS 26 accepted
+and macOS 27 does not. Whether that is a stub bug macOS used to forgive or a
+macOS regression is still not known, and no longer needs to be.
+
+Three things this does *not* say. The workbench has not been moved to 5.7.0:
+nothing but these reads has been run on it, on one board. The new stub is
+slower here — 89s for 4MB including about 10s of connecting, against 33s for
+the legacy stub in September and 61s for the piecewise read above. And under
+5.7.0 the legacy stub's failure is worded *"No more data to read from the
+serial port"* with no progress lines, so `backup`'s stall detection, which
+looks for *"Packet content transfer stopped"*, would not recognise it there.
+
 The lesson is the one this file keeps relearning. The paragraph above computed
 4161, saw that it was not a multiple of 64, and concluded the packet length was
 irrelevant. Ruling out the hypothesis that was thought of is not the same as
