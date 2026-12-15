@@ -109,7 +109,17 @@ def looks_like_baud_failure(output):
 # The same frames read cleanly in September on macOS 26.6.2; this host is on
 # 27.0.1, with esptool and pyserial unchanged. So it is data-dependent, it is
 # not the cable, and stepping the baud down can never help.
-STUB_STALL_MARKERS = ("packet content transfer stopped",)
+#
+# esptool 5.7.0's own stub reads these frames, but its LEGACY stub
+# (ESPTOOL_STUB_VERSION=1, which this board's writes need) stalls on them
+# exactly as 5.2.0's did, and words it differently: the timeout's message is
+# lost and what is printed is esptool reading the dead stream once more, "No
+# more data to read from the serial port". Measured 2026-12-15 on
+# d4f98d661364, at the known bad block 0xB2000. That sentence could follow
+# other stream failures too, so what tells this stall from another fault is
+# still the frame check in read_piecewise, not the wording.
+STUB_STALL_MARKERS = ("packet content transfer stopped",
+                      "no more data to read from the serial port")
 
 # ROM-loader read rate, measured: 4194304 bytes in 1722.3s over USB-OTG.
 ROM_READ_BPS = 2400
@@ -119,6 +129,15 @@ ROM_BAUD = 115200   # esptool's own default: no baud-change command is sent
 def looks_like_stub_stall(output):
     low = (output or "").lower()
     return any(m in low for m in STUB_STALL_MARKERS)
+
+
+def stall_words(output):
+    """The stall as this esptool worded it, to quote to the operator."""
+    low = (output or "").lower()
+    for m in STUB_STALL_MARKERS:
+        if m in low:
+            return m.capitalize()
+    return ""
 
 
 # --------------------------------------------------------------------------
@@ -159,6 +178,7 @@ REFIND_LIMIT = 2
 PIECEWISE_PASSES = 3
 
 PROGRESS_RE = re.compile(r"(\d+)/(\d+) bytes")
+READING_FROM_RE = re.compile(r"Reading from (0x[0-9a-fA-F]+)")
 
 
 def slip_frame_len(data):
@@ -170,22 +190,37 @@ def frame_stalls(data):
     return slip_frame_len(data) % USB_PACKET == 1
 
 
-def received_bytes(output, length):
+def received_bytes(output, length, start=0):
     """
-    How many bytes of a `length`-byte read had arrived when esptool gave up.
+    How many bytes of the `length`-byte read at `start` had arrived when
+    esptool gave up.
 
-    esptool 5.x prints "<got>/<length> bytes" after every block it receives
-    (one line each when its output is not a terminal), so the last such line
-    is the start of the block that never came, relative to the read. No line
-    at all means the very first block stalled. Lines for another length are
-    ignored: they belong to some other read, or to a format this does not
-    know, and a wrong position is worse than none -- read_piecewise checks
-    the block this names and stops if it does not fit.
+    esptool up to 5.2.0 prints "<got>/<length> bytes" after every block it
+    receives (one line each when its output is not a terminal), so the last
+    such line is the start of the block that never came, relative to the
+    read. No line at all means the very first block stalled. Lines for
+    another length are ignored: they belong to some other read, or to a
+    format this does not know, and a wrong position is worse than none --
+    read_piecewise checks the block this names and stops if it does not fit.
+
+    esptool 5.7.0 prints no byte counts, only "Reading from 0x<address>" with
+    a bar and kB figures, where the address is `start` plus what has arrived
+    (cmds.py: offset + read_bytes). That form is used only when the first is
+    absent altogether, and an address outside this read is not believed.
     """
+    text = output or ""
+    counts = list(PROGRESS_RE.finditer(text))
+    if counts:
+        got = 0
+        for m in counts:
+            if int(m.group(2)) == length:
+                got = int(m.group(1))
+        return got
     got = 0
-    for m in PROGRESS_RE.finditer(output or ""):
-        if int(m.group(2)) == length:
-            got = int(m.group(1))
+    for m in READING_FROM_RE.finditer(text):
+        at = int(m.group(1), 16) - start
+        if 0 < at <= length:
+            got = at
     return got
 
 
@@ -330,7 +365,7 @@ def read_piecewise(read, size, dest, hint=None, after_failure=None,
         if len(stalls) >= budget:
             return give_up(f"the stub stalled {len(stalls) + 1} times, more "
                            f"than the {budget} this is allowed to cost", blob)
-        r = received_bytes(blob, n)
+        r = received_bytes(blob, n, off)
         bad = (off + r, min(FLASH_BLOCK, n - r))
         if r >= n or r % FLASH_BLOCK:
             return give_up(f"the stub stalled in the read at {off:#x} and "
@@ -359,9 +394,33 @@ def planning_hint(mac, size):
         return fh.read(), newest["file"]
 
 
-def stalled_before(mac):
-    """Has a backup of this board already met the stub stall, per its manifest?"""
+def stub_flavour():
+    """Which flasher stub esptool has been told to use, for the manifest."""
+    return os.environ.get("ESPTOOL_STUB_VERSION") or "default"
+
+
+def stalled_before(mac, version=None, stub=None):
+    """
+    Has a backup of this board already met the stub stall, per its manifest?
+
+    Only under THIS esptool version, when one is given. The stall belongs to
+    the legacy stub: esptool 5.7.0's default stub read every frame that 5.2.0
+    stalled on, on the same board the same evening. History recorded under
+    another version says nothing about the stub in use now.
+
+    And only under THIS stub, when one is given: 5.7.0 carries both, chosen by
+    ESPTOOL_STUB_VERSION. A piecewise backup made under its legacy stub sent
+    the next default-stub backup of d4f98d66124a straight to pieces, where
+    that stub drops the loader after every session, the firmware ran between
+    pieces, no pass matched the chip's MD5 and the run fell back to the
+    29-minute ROM read. An entry that does not say which stub made it is not
+    believed either.
+    """
     for e in load_manifest(mac).get("backups", []):
+        if version and e.get("esptool_version") != version:
+            continue
+        if stub and e.get("esptool_stub") != stub:
+            continue
         tries = e.get("attempts") or []
         if e.get("piecewise") or (
                 any(not a["ok"] and not a.get("no_stub") for a in tries)
@@ -1121,7 +1180,7 @@ def cmd_backup(esp, args, clock=time.monotonic):
     cut_now = False
     hint = hint_name = None
     baud_used = args.baud or BAUD_LADDER[0]
-    if may_cut and stalled_before(mac):
+    if may_cut and stalled_before(mac, esp.version, stub_flavour()):
         hint, hint_name = planning_hint(mac, size)
         if hint and next_piece(0, size, hint) not in (None, (0, size)):
             info(f"This board's stub has stalled on a backup before, and "
@@ -1157,8 +1216,8 @@ def cmd_backup(esp, args, clock=time.monotonic):
         gone = Esptool._port_not_ready(blob)
         moved = follow(blob)
         if stalled and not no_stub and may_cut:
-            info(f"esptool's flasher stub stalled mid-read (\"Packet content "
-                 f"transfer stopped\"). That is not a speed problem, so it is "
+            info(f"esptool's flasher stub stalled mid-read "
+                 f"(\"{stall_words(blob)}\"). That is not a speed problem, so it is "
                  f"not being retried slower. Measured cause on USB-OTG "
                  f"parts: a block whose framed length is N*64+1 bytes never "
                  f"arrives from the stub. Reading the flash in pieces cut "
@@ -1169,8 +1228,8 @@ def cmd_backup(esp, args, clock=time.monotonic):
         if stalled and not no_stub:
             # Not a rung of the baud ladder: the stall is at the same block
             # at every rate. The ROM loader is the path measured to work.
-            warn(f"esptool's flasher stub stalled mid-read (\"Packet content "
-                 f"transfer stopped\"). That is not a speed problem, so it is "
+            warn(f"esptool's flasher stub stalled mid-read "
+                 f"(\"{stall_words(blob)}\"). That is not a speed problem, so it is "
                  f"not being retried slower. Falling back to the ROM loader "
                  f"without the stub: about {rom_minutes:.0f} min for this "
                  f"flash. Measured cause on USB-OTG parts: a block whose "
@@ -1278,6 +1337,7 @@ def cmd_backup(esp, args, clock=time.monotonic):
         "attempts": attempts,
         "baud": baud_used,
         "esptool_version": esp.version,
+        "esptool_stub": stub_flavour(),
     })
     save_manifest(mac, man)
 

@@ -38,8 +38,19 @@ moves ports, and its stub read stalls however it is entered"*.
   USB-Serial/JTAG parts (S3, C6, P4) are not affected. It is specific to
   esptool's **legacy** stub: esptool 5.7.0's default stub read all of the same
   frames on the same board, and 5.7.0 forced back to the legacy stub
-  (`ESPTOOL_STUB_VERSION=1`) stalled again. The workbench still runs 5.2.0 and
-  has not been validated on anything newer; do not upgrade it as a side effect.
+  (`ESPTOOL_STUB_VERSION=1`) stalled again.
+- **This Mac runs esptool 5.7.0 since 2026-12-15**, and only the QT Py S2 has
+  been run on it. Under its new stub that board is back in its firmware about
+  a second after every session, `--after no-reset` included, so `flash`,
+  `restore` and `erase` never reach their write session. For those, on that
+  board, prefix the command with `ESPTOOL_STUB_VERSION=1` (the legacy stub
+  keeps the loader up; measured, and a two-file `flash` was done that way).
+  `backup` works with or without the variable: with it, the legacy stub
+  stalls ("No more data to read from the serial port" in 5.7.0's words) and
+  the read goes round the stall in pieces. Every other board is unvalidated
+  on 5.7.0:
+  if a baud ladder or a parked loader behaves differently from its profile,
+  suspect the stub before the board.
 - Untried: a hand-entered loader read with `backup --no-stub --port <loader
   port>`. Offer it as an experiment, not as a fix.
 - `esp32flash.py backup` on the firmware port follows the board by itself and

@@ -1296,6 +1296,33 @@ check("the LAST line wins",
       received_bytes("x 4096/8192 bytes...\ny 8192/8192 bytes...\n", 8192),
       8192)
 
+# esptool 5.7.0 made to use the legacy stub, as captured from d4f98d661364 on
+# 2026-12-15: no byte counts and no "Packet content transfer stopped".
+STALL57 = ("ERROR: A fatal error occurred: No more data to read from the "
+           "serial port. This can have many causes, for troubleshooting "
+           "steps visit: https://docs.espressif.com/projects/esptool/en/"
+           "latest/troubleshooting.html\n")
+TAIL57 = ("Reading from 0x000b1000 \u2501\u2501\u2501\u2501\u2501        "
+          "                   17.3% 708.00kB/4.00MB [5s] \n"
+          "Reading from 0x000b2000 \u2501\u2501\u2501\u2501\u2501        "
+          "                   17.4% 712.00kB/4.00MB [5s] \n\n\n" + STALL57)
+check("esptool 5.7.0's wording of the same stall is recognised",
+      looks_like_stub_stall(TAIL57), True)
+check("and quoted as esptool put it",
+      esp32flash.stall_words(TAIL57),
+      "No more data to read from the serial port")
+check("its progress line is an address, and locates the block all the same",
+      received_bytes(TAIL57, 4194304), 0xB2000)
+check("an address is counted from where the read began",
+      received_bytes(TAIL57, 0x400000 - 0xB0FFF, 0xB0FFF), 0x1001)
+check("an address outside the read is not believed",
+      received_bytes(TAIL57, 0x1000, 0x200000), 0)
+check("no address at all means the first block stalled",
+      received_bytes(STALL57, 4096), 0)
+check("where byte counts are printed, the address beside them is not used",
+      received_bytes("Reading from 0x00009000 [ ] 4096/8192 bytes...\n",
+                     8192, 0x6FFF), 4096)
+
 
 print("\nthe next read is cut inside the block that would stall")
 
@@ -1347,6 +1374,7 @@ class Chip:
     byte at `nvs`, as the firmware's nvs writes do.
     """
     version = "5.2.0-fake"
+    style = "5.2"       # "5.7": the legacy stub as esptool 5.7.0 reports it
 
     def __init__(self, image, nvs=None, verify="honest"):
         self.image = bytearray(image)
@@ -1369,6 +1397,13 @@ class Chip:
                 for k in range(0, n, K):
                     if frame_stalls(data[k:k + K]):
                         self.boot()
+                        if self.style == "5.7":
+                            seen = "".join(
+                                f"Reading from {off + g:#010x} \u2501\u2578 "
+                                f"{100 * g / n:.1f}% {g / 1024:.2f}kB/"
+                                f"{n / 1048576:.2f}MB [4s] \n"
+                                for g in range(K, k + 1, K))
+                            return 2, seen, STALL57
                         seen = "".join(f"Reading [=>] {g}/{n} bytes...\n"
                                        for g in range(K, k + 1, K))
                         return 2, seen, ("esptool.util.FatalError: Packet "
@@ -1431,6 +1466,19 @@ check("the reads made, in order: a stall, the cut, a stall, the cut, the rest",
        (0x6FFF, 0x3FFF), (0xAFFE, len(img) - 0xAFFE)])
 check("three pieces make the image", res["pieces"], 3)
 check("no scratch file is left beside it", res["leftovers"], ["out.bin"])
+
+chip = Chip(img)
+chip.style = "5.7"
+res, data = piecewise(chip)
+check("esptool 5.7.0's legacy stub, located by address alone: every byte",
+      data, img)
+check("the same two stalls, each confirmed as an N*64+1 frame",
+      [(s["offset"], s["length"], s["frame"]) for s in res["stalls"]],
+      [(0x6000, K, 4161), (0x9FFF, K, 4161)])
+check("by the same reads",
+      chip.reads(),
+      [(0, len(img)), (0, 0x6FFF), (0x6FFF, len(img) - 0x6FFF),
+       (0x6FFF, 0x3FFF), (0xAFFE, len(img) - 0xAFFE)])
 
 chip = Chip(img)
 res, data = piecewise(chip, hint=img)
@@ -1623,6 +1671,21 @@ check("the operator is told why, and what is being done instead",
 check("and is not told to expect half an hour", "ROM loader" in said, False)
 
 
+chip = Chip(img)
+chip.style = "5.7"
+entry, said = backup_with(chip, probe=big)
+check("under esptool 5.7.0's legacy stub the backup reads in pieces too",
+      (entry is not None and entry["sha256"],
+       [c for c in chip.calls if c.get("no_stub")]),
+      (hashlib.sha256(img).hexdigest(), []))
+check("with the same two stalls on record",
+      [(s["offset"], s["frame"]) for s in entry["piecewise"]["stalls"]],
+      [(0x6000, 4161), (0x9FFF, 4161)])
+check("and the operator is shown the stall in that esptool's words",
+      ("No more data to read from the serial port" in said,
+       "Packet content transfer stopped" in said), (True, False))
+
+
 class ResetArgs(StubArgs):
     after = "hard-reset"
 
@@ -1705,6 +1768,12 @@ try:
     check("its manifest marks the board as one that stalls",
           esp32flash.stalled_before.__call__ and "piecewise" in first, True)
     time.sleep(1.1)                 # backups are named to the second
+    newer = Chip(img)
+    newer.version = "9.9.9-fake"    # history from another esptool is not used
+    other, _said = backup_with(newer, probe=big, keep=keep)
+    check("under a different esptool the plain read is tried first again",
+          newer.reads()[0], (0, len(img)))
+    time.sleep(1.1)
     chip = Chip(img)
     second, said = backup_with(chip, probe=big, keep=keep)
     check("the second backup goes straight to pieces, planned from the first",
@@ -1713,12 +1782,12 @@ try:
     check("so nothing stalls and the board is never rebooted",
           (second["piecewise"]["stalls"], chip.boots), ([], 0))
     check("the manifest names the image the plan came from",
-          second["piecewise"]["planned_from"], first["file"])
+          second["piecewise"]["planned_from"], other["file"])
     check("there is one attempt on record, and it worked",
           [(a["ok"], a.get("piecewise")) for a in second["attempts"]],
           [(True, True)])
     check("the operator is told why the plain read was skipped",
-          in_order(said, "has stalled on a backup before", first["file"],
+          in_order(said, "has stalled on a backup before", other["file"],
                    "Nothing stalled."), True)
     time.sleep(1.1)
     fresh = Chip(CLEAN * 16)        # reflashed: no bad block any more
@@ -1763,6 +1832,64 @@ check("a stub attempt that failed before a ROM read succeeded is the stall",
       True)
 check("and so is any backup that was read in pieces",
       history({"piecewise": {"pieces": 3}, "attempts": []}), True)
+
+
+def history_under(version, *entries, stub=None):
+    tmp = tempfile.mkdtemp()
+    real = esp32flash.BACKUPS
+    esp32flash.BACKUPS = tmp
+    try:
+        esp32flash.save_manifest("aa:bb:cc:dd:ee:ff",
+                                 {"mac": "aa:bb:cc:dd:ee:ff",
+                                  "backups": list(entries)})
+        return stalled_before("aa:bb:cc:dd:ee:ff", version, stub)
+    finally:
+        esp32flash.BACKUPS = real
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+old = {"piecewise": {"pieces": 3}, "attempts": [], "esptool_version": "5.2.0"}
+check("a stall recorded under the same esptool still counts",
+      history_under("5.2.0", old), True)
+check("one recorded under another esptool does not: it was another stub",
+      history_under("5.7.0", old), False)
+check("with any entry under this version deciding it",
+      history_under("5.7.0", old, dict(old, esptool_version="5.7.0")), True)
+
+legacy = dict(old, esptool_version="5.7.0", esptool_stub="1")
+check("a stall under the legacy stub counts for the legacy stub",
+      history_under("5.7.0", legacy, stub="1"), True)
+check("and not for the same esptool's default stub, which does not stall",
+      history_under("5.7.0", legacy, stub="default"), False)
+check("an entry that does not say which stub made it is not believed",
+      history_under("5.7.0", dict(old, esptool_version="5.7.0"),
+                    stub="default"), False)
+before = os.environ.pop("ESPTOOL_STUB_VERSION", None)
+try:
+    check("the stub in use is 'default' unless esptool is told otherwise",
+          esp32flash.stub_flavour(), "default")
+    os.environ["ESPTOOL_STUB_VERSION"] = "1"
+    check("and is whatever ESPTOOL_STUB_VERSION says when it is set",
+          esp32flash.stub_flavour(), "1")
+    keep = tempfile.mkdtemp()
+    try:
+        chip = Chip(img)
+        first, _said = backup_with(chip, probe=big, keep=keep)
+        check("a backup records which stub made it",
+              (first["esptool_stub"], "piecewise" in first), ("1", True))
+        time.sleep(1.1)
+        del os.environ["ESPTOOL_STUB_VERSION"]
+        chip = Chip(CLEAN * 16)     # the default stub: nothing stalls
+        second, _said = backup_with(chip, probe=big, keep=keep)
+        check("under the other stub the plain read is tried first, and works",
+              (chip.reads(), second["esptool_stub"], "piecewise" in second),
+              ([(0, len(CLEAN) * 16)], "default", False))
+    finally:
+        shutil.rmtree(keep, ignore_errors=True)
+finally:
+    os.environ.pop("ESPTOOL_STUB_VERSION", None)
+    if before is not None:
+        os.environ["ESPTOOL_STUB_VERSION"] = before
 
 
 print("\nreading in pieces follows a board that leaves its loader at each stall")

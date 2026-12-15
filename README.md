@@ -68,7 +68,7 @@ automatically when you work in this repo.
 | `tools/validate_profiles.py` | Enforces provenance rules; `--todo` lists open research, `--stale` which profiles a re-probe would improve |
 | `tools/doctor.py` | Is it operational *here*? Versions, wiring, writability |
 | `tools/usbwatch.py` | Watches USB devices arrive and leave, and says what each identity *means* |
-| `tools/test_*.py` | 677 assertions across 9 files; no hardware needed |
+| `tools/test_*.py` | 701 assertions across 9 files; no hardware needed |
 | `smoke.sh` | One command: readiness + unit + schema + real ESP-IDF and PlatformIO builds |
 | `boards/` | One profile per physical board, keyed by eFuse MAC. **The asset — commit these** |
 | `templates/idf-base/` | **The default.** ESP-IDF starter that drives no peripheral at all |
@@ -1492,6 +1492,65 @@ the legacy stub in September and 61s for the piecewise read above. And under
 5.7.0 the legacy stub's failure is worded *"No more data to read from the
 serial port"* with no progress lines, so `backup`'s stall detection, which
 looks for *"Packet content transfer stopped"*, would not recognise it there.
+
+**Then the Mac was moved to 5.7.0** (2026-12-15, `pip install esptool==5.7.0`
+over 5.2.0). What that has and has not shown:
+
+- The unit tests pass, which says little: they run against fakes.
+- `backup` of board A from its firmware port is one plain read again — no
+  stall, no pieces, 88s for the read and 100s wall clock, verified.
+- The "this board has stalled before, skip the plain read" shortcut now only
+  trusts manifest entries recorded under the *same* esptool version. A stall
+  under 5.2.0's stub says nothing about 5.7.0's.
+- **The new stub does not leave this board in its loader.** After a session
+  that ended with `--after no-reset` the loader port was there at 0.0s, gone at
+  1.1s, and the firmware was back at 1.6s. The same 5.7.0 with
+  `ESPTOOL_STUB_VERSION=1` kept the loader through three sessions (off the bus
+  from 0.3s to 0.5s after each, then back), as 5.2.0 did. So under the new
+  stub `--after no-reset` cannot park this board, and `flash`, `restore` and
+  `erase` — one session to identify the board, a second to write — cannot
+  reach their second session on a loader the firmware entered. On this board
+  they need `ESPTOOL_STUB_VERSION=1`.
+- **A write, the same night.** Board A took TinyUF2 0.36.0's `bootloader.bin`
+  at 0x1000 and `tinyuf2.bin` at 0x2d0000 through `flash` with
+  `ESPTOOL_STUB_VERSION=1`: two commands, the loader parked between them. Read
+  back afterwards, both regions equal the files byte for byte; the partition
+  table, otadata, both app slots and ffat are unchanged, and 195 nvs bytes
+  differ. The 2022 Arduino app (IDF v4.4.3) boots under the IDF v6.1
+  bootloader: the board was back as `239a:8111` 0.3s after the reset. UF2 mode
+  itself (double-tap RESET) was not checked. The reflash also left this board
+  one N×64+1 block (0xB2000, in the app) where it had three.
+- **`backup` with `ESPTOOL_STUB_VERSION=1` failed outright at first**: the
+  stall at 0xB2000 came back in the new wording, went unrecognised, and the
+  command exited 1 after 13s without trying pieces. Both the wording and
+  5.7.0's progress form (`Reading from 0x<address>`, the read's start plus the
+  bytes received; it prints no byte counts) are understood now, and the same
+  command completes: 2 pieces, 62s, the chip's MD5 matched. That run was
+  planned from the previous image and nothing stalled in it, so locating a
+  stall from the address line has only been checked against the failed run's
+  log (its last line was 0x000b2000, the block the image predicts), not by a
+  run that depended on it.
+- **Board B took the same two files** the same way, after a verified backup
+  under the legacy stub (5 pieces, 71s, nothing stalled). Read back: both
+  regions equal the files, partition table, otadata, both app slots and ffat
+  unchanged, and the same 72 nvs keys in the same 5 namespaces (5347 bytes
+  moved: page rotation from the boots). Its IDF v5.5.5 app boots under the
+  new bootloader. UF2 mode was not checked on either board.
+- **The "stalled before" shortcut must also match the stub.** The first
+  default-stub backup of board B after that legacy-stub backup took the
+  shortcut, read in pieces under a stub that drops the loader after every
+  session, never got a matching MD5 in three passes and fell back to the ROM
+  read (stopped at 10 minutes). Manifest entries now record `esptool_stub`
+  (`ESPTOOL_STUB_VERSION`, or `default`), and only an entry under the same
+  esptool *and* the same stub sends a backup straight to pieces. The next
+  default-stub backup was one plain read, 92s, verified.
+- Seen once and not fixed: `backup --port` given the *loader* port of a board
+  that then dropped back to its firmware took the firmware port for the loader
+  ("Following it there") and could not connect. Re-running on the port that
+  existed worked.
+- Still not tested on 5.7.0: `restore`, `erase`, a loader entered with
+  BOOT+RESET, and every board except this one. The USB-Serial/JTAG baud
+  figures in the hardware table were all measured with the legacy stub.
 
 The lesson is the one this file keeps relearning. The paragraph above computed
 4161, saw that it was not a multiple of 64, and concluded the packet length was
