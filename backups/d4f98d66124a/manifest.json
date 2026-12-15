@@ -22,6 +22,32 @@
       "baud": 115200,
       "esptool_version": "5.2.0",
       "note": "Read with esptool --no-stub --before no-reset directly, not via esp32flash.py backup: after SOFTWARE bootloader entry the stub read dies after block 0x6000 on this board (same at 115200 and 460800). ROM-only read is ~2.4 KB/s. Appended app SHA-256 of ota_0 validates; all regions outside nvs/ota_0 are byte-identical to the 2026-09-04 backup."
+    },
+    {
+      "no_stub": true,
+      "file": "full-20261215T020511Z-4194304.bin",
+      "sha256": "f6abba0e24bcb1eda45b4c4eb93367e2d463f0ab62a32e6514a5a934fa823a44",
+      "bytes": 4194304,
+      "app_elf_sha256": "839e42830d938f5bc7130c6f11db4abb6ef5be5c29ae2af363afe6dd608d3ea4",
+      "created": "2026-12-15T02:34:32.118393+00:00",
+      "chip": "ESP32-S2FNR2 (revision v0.0)",
+      "read_seconds": 1748.3,
+      "ladder_seconds": 1754.6,
+      "attempts": [
+        {
+          "baud": 460800,
+          "seconds": 6.3,
+          "ok": false
+        },
+        {
+          "baud": 115200,
+          "seconds": 1748.3,
+          "ok": true,
+          "no_stub": true
+        }
+      ],
+      "baud": 115200,
+      "esptool_version": "5.2.0"
     }
   ],
   "chip": "ESP32-S2FNR2 (revision v0.0)"

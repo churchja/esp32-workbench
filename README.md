@@ -1330,8 +1330,15 @@ it is cheap: read **another USB-OTG board** (`d4f98d661364` or `3030f9837418`)
 on this machine. If it stalls after block `0x6000` too, it is the host and not
 this board. **Not determined.**
 
-Untried, and the obvious next measurement: a hand-entered loader read with
-`backup --no-stub`, and any read at all on a different cable and port.
+**A fourth by-hand run completed.** BOOT+RESET, `backup --port` on the loader
+port: the stub stalled after 6s as before, the loader stayed on its port this
+time, and the ROM-loader read that followed ran to the end — 4MB in 1748s,
+recorded in the manifest as `full-20261215T020511Z`. It matches the evening's
+first image byte for byte outside `nvs`. So the slow read can finish on a
+hand-entered loader, and the stub stall is now five for five that day.
+
+Still untried: any read at all on a different cable and port, and `--no-stub`
+from the start on a hand-entered loader.
 
 The refusal of the write commands is covered by unit tests only.
 
