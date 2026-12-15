@@ -164,12 +164,12 @@ identity:
       app_elf_sha256: dd088b8fad52d1731bdd3f68556895b809d55d16ddd4371116333e5269114469
       partition: ota_0
     - secure_version: 0
-      app_version: 0.10.2
+      app_version: 0.36.0
       project_name: tinyuf2
-      build_time: 04:22:47
-      build_date: Jun 24 2022
-      idf_version: v4.4.1-405-g6c5fb29c2c
-      app_elf_sha256: bf6efb9caf4baac42cd3581260939c394f1e740f4349c56b2c19759f0870cded
+      build_time: 05:13:12
+      build_date: Oct 29 2026
+      idf_version: v6.1
+      app_elf_sha256: 3929461ffdc551c6558cecc852e0e39d6856bff684d48b6b69a522e9b1283271
       partition: uf2
     provenance: probed
     note: Decoded from esp_app_desc_t. project_name and idf_version tell you what firmware is on the board
@@ -235,3 +235,12 @@ verification_log:
   result: verified
   note: 33s measured vs ~91s predicted by the 10-bits-per-byte framing model -- USB-OTG CDC does not appear
     to throttle to the nominal baud. The model stays a safe upper bound for timeouts.
+- date: '2026-12-15'
+  tested: applications
+  method: Wrote TinyUF2 0.36.0's bootloader.bin at 0x1000 and tinyuf2.bin at 0x2d0000 with esp32flash.py
+    flash (esptool 5.7.0, ESPTOOL_STUB_VERSION=1), then read the whole flash back and compared it region
+    by region with the backup taken just before (full-20261215T041740Z).
+  result: verified
+  note: 'Both regions byte-identical to the release files; partition table, otadata, ota_0, ota_1
+    and ffat unchanged, only nvs differs. The app in ota_0 (the entry above) booted under the IDF v6.1 bootloader, back on 239a:8111 0.3s after the reset. The uf2 entry above is decoded from the read-back
+    (full-20261215T043421Z). UF2 mode itself (double-tap RESET) not tested.'
