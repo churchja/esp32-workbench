@@ -288,3 +288,13 @@ verification_log:
   note: 'Both regions byte-identical to the release files; partition table, otadata, ota_0, ota_1
     and ffat unchanged, only nvs differs. The app in ota_0, an IDF v5.5.5 build of Sep 16 2026, booted under the IDF v6.1 bootloader. Both entries above are decoded from the read-back
     (full-20261215T051039Z). UF2 mode itself (double-tap RESET) not tested.'
+- date: '2026-12-15'
+  tested: uf2_mode
+  method: Double-tapped RESET, then read the mounted drive without writing to it.
+  result: verified
+  note: 'TinyUF2 0.36.0 entered on the double-tap. Drive QTPYS2BOOT, FAT16, 33.7MB; INFO_UF2.TXT reads
+    TinyUF2 Bootloader 0.36.0 - tinyusb (ea1d867), Board-ID ESP32S2-QTPY-revB, Flash Size 0x00160000
+    (the 1408K app slot; CURRENT.UF2 is 2883584 bytes, twice that, as UF2 carries 256 data bytes per
+    512-byte block). In UF2 mode the board enumerates as 239a:0111 (serial number D4F98D66124A) with a
+    CDC port of its own, beside 239a:8111 for the app and 303a:0002 for the ROM loader. Board A has not
+    been checked.'
